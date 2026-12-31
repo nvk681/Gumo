@@ -12,9 +12,6 @@
   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 */
-const url = require('url')
-const fs = require('fs')
-
 function noop () {}
 
 function contains (listOrObj, value) {
@@ -22,39 +19,34 @@ function contains (listOrObj, value) {
   return Object.prototype.hasOwnProperty.call(listOrObj, value)
 }
 
+// Resolves a link against a base URL. Returns null when the result is not a valid URL.
+function resolveUrl (base, link) {
+  return URL.canParse(link, base) ? new URL(link, base).href : null
+}
+
 async function fetchRequest (options, callback) {
+  let error = null
+  let response = null
   try {
-    const res = await fetch(options.url, {
-      redirect: 'follow',
-      headers: options.headers || {}
-    })
-    const arrayBuffer = await res.arrayBuffer()
-    const body = Buffer.from(arrayBuffer)
-    const responseLike = {
+    const res = await fetch(options.url, { redirect: 'follow', headers: options.headers })
+    response = {
       statusCode: res.status,
       headers: Object.fromEntries(res.headers.entries()),
-      body,
+      body: Buffer.from(await res.arrayBuffer()),
       request: { uri: { href: res.url } },
       _redirect: { redirects: [{ redirectUri: res.url }] }
     }
-    callback.call(responseLike, null, responseLike, body)
   } catch (err) {
-    const emptyResponse = { _redirect: { redirects: [] } }
-    callback.call(emptyResponse, err, null, null)
+    error = err
   }
+  // Outside the try block, so an error thrown by the callback is not mistaken for a failed request
+  callback.call(response || { _redirect: { redirects: [] } }, error, response, response && response.body)
 }
-const path = require('path')
-let config
-try {
-  config = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'config.json'), 'utf8'))
-} catch (_err) {
-  config = { depth: 3, maxConcurrentRequests: 5000, maxRequestsPerSecond: 5000 }
-}
-let DEFAULT_DEPTH = config.depth
-let DEFAULT_MAX_CONCURRENT_REQUESTS = config.maxConcurrentRequests
-let DEFAULT_MAX_REQUESTS_PER_SECOND = config.maxRequestsPerSecond
+
+const DEFAULT_DEPTH = 3
+const DEFAULT_MAX_CONCURRENT_REQUESTS = 5000
+const DEFAULT_MAX_REQUESTS_PER_SECOND = 5000
 const DEFAULT_USERAGENT = 'crawler/js-crawler'
-const DEFAULT_HEADERS = {}
 
 /*
  * Executor that handles throttling and task processing rate.
@@ -129,36 +121,18 @@ function Crawler () {
   this.depth = DEFAULT_DEPTH
   this.ignoreRelative = false
   this.userAgent = DEFAULT_USERAGENT
-  this.headers = DEFAULT_HEADERS
+  this.headers = {}
+  this.whiteList = []
+  this.blackList = []
+  this.startUrl = null
   this.maxConcurrentRequests = DEFAULT_MAX_CONCURRENT_REQUESTS
   this.maxRequestsPerSecond = DEFAULT_MAX_REQUESTS_PER_SECOND
 
+  // An empty whiteList allows everything. The blackList always wins.
   this.shouldCrawl = function (url) {
-    let returnValue = null
-    if (!(typeof config.whiteList === 'undefined') && !(config.whiteList === null) && Array.isArray(config.whiteList) && config.whiteList.length !== 0) {
-      config.whiteList.forEach(element => {
-        if (url.includes(element)) {
-          returnValue = true
-        }
-      })
-      if (returnValue === null) {
-        returnValue = false
-      }
-    }
-    if (!(typeof config.blackList === 'undefined') && !(config.blackList === null) && Array.isArray(config.blackList) && config.blackList.length !== 0) {
-      config.blackList.forEach(element => {
-        if (url.includes(element)) {
-          returnValue = false
-        }
-      })
-      if (returnValue === null) {
-        returnValue = true
-      }
-    }
-    if ((returnValue == null)) {
-      returnValue = true
-    }
-    return returnValue
+    const matches = (part) => url.includes(part)
+    if (this.blackList.some(matches)) return false
+    return this.whiteList.length === 0 || this.whiteList.some(matches)
   }
   this.shouldCrawlLinksFrom = function (_url) {
     return true
@@ -201,10 +175,8 @@ Crawler.prototype.crawl = function (configParm, onSuccess, onFailure, onAllFinis
   this.workExecutor = this._createExecutor()
   this.workExecutor.start()
   let url = configParm.url
-  config = configParm
-  DEFAULT_DEPTH = config.depth
-  DEFAULT_MAX_CONCURRENT_REQUESTS = config.maxConcurrentRequests
-  DEFAULT_MAX_REQUESTS_PER_SECOND = config.maxRequestsPerSecond
+  this.whiteList = Array.isArray(configParm.whiteList) ? configParm.whiteList : []
+  this.blackList = Array.isArray(configParm.blackList) ? configParm.blackList : []
   if (typeof url !== 'string') {
     const options = url
 
@@ -216,6 +188,7 @@ Crawler.prototype.crawl = function (configParm, onSuccess, onFailure, onAllFinis
   this.onSuccess = onSuccess
   this.onFailure = onFailure
   this.onAllFinished = onAllFinished
+  this.startUrl = url
   this._crawlUrl(url, null, this.depth)
 
   return this
@@ -251,17 +224,38 @@ Crawler.prototype._requestUrl = function (options, callback) {
     self._concurrentRequestNumber++
     self.request(options, function (error, response, body) {
       self._redirects = this._redirect.redirects
-      callback(error, response, body)
-      self._finishedCrawling(url)
-      self._concurrentRequestNumber--
+      try {
+        callback(error, response, body)
+      } finally {
+        self._concurrentRequestNumber--
+        self._finishedCrawling(url)
+      }
     })
   }, null, [options, callback], function shouldSkip () {
-    const shouldCrawlUrl = self.shouldCrawl(url)
-    if (!shouldCrawlUrl) {
+    // The url may have become known while queued, for example as the target of a redirect.
+    // It must still be marked as finished, otherwise the crawl never ends.
+    const shouldSkipUrl = contains(self.knownUrls, url) || !self.shouldCrawl(url)
+    if (shouldSkipUrl) {
       self._finishedCrawling(url)
     }
-    return contains(self.knownUrls, url) || !shouldCrawlUrl
+    return shouldSkipUrl
   })
+}
+
+/*
+ * Builds a new headers object for every request, because requests wait in a queue and must not share one.
+ * Custom headers can hold secrets such as cookies, so they only go to the host the crawl started on,
+ * and never over plain http when the crawl started on https.
+ */
+Crawler.prototype._headersFor = function (url, referer) {
+  const start = new URL(this.startUrl)
+  const target = new URL(url)
+  const isTrusted = target.hostname === start.hostname &&
+    (target.protocol === start.protocol || target.protocol === 'https:')
+  const headers = isTrusted ? { ...this.headers } : {}
+  headers['User-Agent'] = this.userAgent
+  if (referer) headers.Referer = referer
+  return headers
 }
 
 Crawler.prototype._crawlUrl = function (url, referer, depth) {
@@ -271,21 +265,9 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
 
   const self = this
 
-  // custom headers:
-  const tempHeaders = {
-    'User-Agent': this.userAgent,
-    Referer: referer
-  }
-  this.headers = Object.assign(this.headers, tempHeaders)
-  //
-
   this._requestUrl({
     url: url,
-    encoding: null, // Added by @tibetty so as to avoid request treating body as a string by default
-    rejectUnauthorized: false,
-    followRedirect: true,
-    followAllRedirects: true,
-    headers: this.headers
+    headers: this._headersFor(url, referer)
   }, function (error, response) {
     if (self.knownUrls[url]) {
       // Was already crawled while the request has been processed, no need to call callbacks
@@ -301,7 +283,8 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
     if (!error && (response.statusCode === 200)) {
       // If no redirects, then response.request.uri.href === url, otherwise last url
       const lastUrlInRedirectChain = response.request.uri.href
-      if (self.shouldCrawl(lastUrlInRedirectChain)) {
+      const wasReported = self.crawledUrls.includes(lastUrlInRedirectChain)
+      if (!wasReported && self.shouldCrawl(lastUrlInRedirectChain)) {
         self.onSuccess({
           url: lastUrlInRedirectChain,
           status: response.statusCode,
@@ -347,7 +330,7 @@ Crawler.prototype._getDecodedBody = function (response) {
   let decodedBody
   try {
     decodedBody = response.body.toString(encoding)
-  } catch (_decodingError) {
+  } catch {
     decodedBody = response.body.toString(defaultEncoding)
   }
   return decodedBody
@@ -368,11 +351,11 @@ Crawler.prototype._getBaseUrl = function (defaultBaseUrl, body) {
     return defaultBaseUrl
   }
 
-  return url.resolve(defaultBaseUrl, baseUrlInPage[1])
+  return resolveUrl(defaultBaseUrl, baseUrlInPage[1]) || defaultBaseUrl
 }
 
 Crawler.prototype._isLinkProtocolSupported = function (link) {
-  return (link.indexOf('://') < 0 && link.indexOf('mailto:') < 0) || link.indexOf('http://') >= 0 || link.indexOf('https://') >= 0
+  return /^https?:/.test(link)
 }
 
 Crawler.prototype._getAllUrls = function (defaultBaseUrl, body) {
@@ -382,16 +365,13 @@ Crawler.prototype._getAllUrls = function (defaultBaseUrl, body) {
   const linksRegex = self.ignoreRelative ? /<a[^>]+?href=["'].*?:\/\/.*?["']/gmi : /<a[^>]+?href=["'].*?["']/gmi
   const links = body.match(linksRegex) || []
 
-  // console.log('body = ', body);
   const mapped = links.map(function (link) {
     const match = /href=["'](.*?)[#"']/i.exec(link)
-    link = match[1]
-    link = url.resolve(baseUrl, link)
-    return link
+    return resolveUrl(baseUrl, match[1])
   })
   const uniq = [...new Set(mapped)]
   return uniq.filter(function (link) {
-    return self._isLinkProtocolSupported(link) && self.shouldCrawl(link)
+    return link && self._isLinkProtocolSupported(link) && self.shouldCrawl(link)
   })
 }
 
