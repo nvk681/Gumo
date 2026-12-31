@@ -297,3 +297,12 @@ test('pages blocked by robots.txt are counted, not reported as errors', limit, a
   assert.deepEqual(summary.errors, [])
   assert.match(site.hit('/').headers['user-agent'], /^gumo\/\d/)
 })
+
+test('page ids stay the same as in earlier versions', limit, async (t) => {
+  const { Gumo, elastic } = loadGumo(t)
+  t.mock.method(globalThis, 'fetch', async (url) => url.endsWith('robots.txt')
+    ? new Response('', { status: 404 })
+    : new Response(page('Home'), { headers: { 'content-type': 'text/html' } }))
+  await crawlOnce(new Gumo(), { url: () => 'https://example.com/' })
+  assert.deepEqual([...elastic.docs.keys()], ['182ccedb33a9e03fbf1079b209da1a31'])
+})

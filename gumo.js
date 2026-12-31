@@ -1,11 +1,16 @@
 const fs = require('fs')
 const path = require('path')
+const { createHash } = require('crypto')
 const cheerio = require('cheerio')
-const md5 = require('md5')
 const sanitize = require('sanitize-filename')
 const { loadConfig, applyParams } = require('./libs/config.js')
 const createElasticStore = require('./libs/elasticHandler.js')
 const createGraphStore = require('./libs/graphHandler.js')
+
+// Page ids are the MD5 of the URL. It is only an identifier, not used for security.
+function md5 (text) {
+  return createHash('md5').update(text).digest('hex')
+}
 
 // Turns a crawled page into the record that is saved in both stores.
 function readPage (page) {
