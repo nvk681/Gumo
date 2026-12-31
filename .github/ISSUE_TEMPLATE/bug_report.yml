@@ -1,0 +1,30 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce it?
+      description: The command or code you ran. Remove passwords, cookies and private URLs.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output or error message
+      render: shell
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      placeholder: Gumo 3.0.0, Node 26.15.1, Elasticsearch 9.6.0, Neo4j 5.26, macOS
+    validations:
+      required: true

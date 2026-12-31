@@ -1,0 +1,54 @@
+# Contributing to Gumo
+
+Thanks for helping. Bug reports, documentation fixes and small pull requests are all welcome.
+New here? Look for issues labelled [good first issue](https://github.com/nvk681/Gumo/labels/good%20first%20issue).
+
+## Set up
+
+You need Node.js 24 or newer. The repository uses Node 26 (`nvm use`).
+
+```bash
+git clone https://github.com/nvk681/Gumo.git
+cd Gumo
+npm ci
+npm run lint
+npm test
+```
+
+`npm test` needs no databases. It crawls a small site on your own machine and uses in-memory stores.
+
+## Try it with real databases
+
+You need Docker.
+
+```bash
+docker compose up -d --wait
+npm run test:integration
+npm run dev -- https://example.com
+docker compose down --volumes
+```
+
+Only crawl sites you own or are allowed to crawl.
+
+## Where things are
+
+| Path | What it does |
+| --- | --- |
+| `gumo.js` | Public API: `configure()` and `insert()` |
+| `bin/gumo.js`, `libs/cli.js` | The `gumo` command |
+| `crawler/crawler.js` | Queue, rate limit and link following. Contains third-party code, so keep its license header. |
+| `libs/fetcher.js` | Requests, timeouts, retries, redirects |
+| `libs/robots.js` | robots.txt rules |
+| `libs/html.js` | Reads title, text and links from a page |
+| `libs/elasticHandler.js`, `libs/graphHandler.js` | Save pages to Elasticsearch and Neo4j |
+| `libs/config.js` | Defaults and `config.json` |
+| `test/helpers/` | Local test site and fake stores |
+
+## Pull requests
+
+- Keep each pull request to one change.
+- For a bug, first add a test that fails, then fix it.
+- `npm run lint` and `npm test` must pass on Node 24 and 26. GitHub Actions checks both.
+- Avoid new dependencies when Node.js already has what you need.
+- Do not break `configure()` or `insert()` without discussing it in an issue first.
+- Add a line to `CHANGELOG.md` when users will notice the change.
