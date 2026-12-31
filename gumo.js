@@ -1,9 +1,9 @@
 const fs = require('fs')
 const path = require('path')
 const { createHash } = require('crypto')
-const cheerio = require('cheerio')
 const sanitize = require('sanitize-filename')
 const { loadConfig, applyParams } = require('./libs/config.js')
+const { parseHtml } = require('./libs/html.js')
 const createElasticStore = require('./libs/elasticHandler.js')
 const createGraphStore = require('./libs/graphHandler.js')
 
@@ -14,16 +14,14 @@ function md5 (text) {
 
 // Turns a crawled page into the record that is saved in both stores.
 function readPage (page) {
-  const $ = cheerio.load(page.content)
+  // A custom crawler may not provide page.html
+  const html = page.html || parseHtml(page.content)
   return {
-    title: $('meta[name="title"]').attr('content') || $('title').text(),
+    title: html.title,
     link: page.url,
     parent: page.referer,
-    dump: $('body').text().replace(/\s+/g, ' ').trim(),
-    meta: [{
-      description: $('meta[name="description"]').attr('content'),
-      keywords: $('meta[name="key-words"]').attr('content')
-    }],
+    dump: html.text,
+    meta: [{ description: html.description, keywords: html.keywords }],
     hash: md5(page.url)
   }
 }

@@ -27,12 +27,15 @@ function createFetcher (options) {
   const robots = new Map() // origin -> promise of a function (path) => allowed
 
   // One request with retries. The body is read here so the timeout covers it too.
-  async function request (url, headers) {
+  async function request (url, headers, isRobots) {
     for (let attempt = 0; ; attempt++) {
       let response = null
       try {
         response = await fetch(url, { redirect: 'manual', headers, signal: AbortSignal.timeout(options.timeout) })
-        const body = Buffer.from(await response.arrayBuffer())
+        // Videos and other files are dropped as soon as their headers arrive.
+        const shouldRead = isRobots || /^text\//.test(response.headers.get('content-type'))
+        const body = shouldRead ? Buffer.from(await response.arrayBuffer()) : null
+        if (!shouldRead) await response.body?.cancel()
         if (!RETRY_CODES.includes(response.status) || attempt >= options.retries) return { response, body }
       } catch (error) {
         if (attempt >= options.retries) throw error
@@ -43,12 +46,12 @@ function createFetcher (options) {
   }
 
   // Follows redirects one by one. check(url) runs before every request and may throw.
-  async function requestFollowing (startUrl, headersFor, check = async () => {}) {
+  async function requestFollowing (startUrl, headersFor, { check = async () => {}, isRobots = false } = {}) {
     const visited = []
     let url = startUrl
     while (visited.length <= MAX_REDIRECTS) {
       await check(url)
-      const { response, body } = await request(url, headersFor(url))
+      const { response, body } = await request(url, headersFor(url), isRobots)
       visited.push(url)
       const location = response.headers.get('location')
       if (!REDIRECT_CODES.includes(response.status) || !location) return { response, body, url, visited }
@@ -63,7 +66,8 @@ function createFetcher (options) {
   // The standard says: when robots.txt cannot be read, crawl nothing. So this throws, and the page fails
   // with the real reason. A missing robots.txt (any 4xx) means everything is allowed.
   async function loadRobots (origin) {
-    const { response, body } = await requestFollowing(`${origin}/robots.txt`, () => ({ 'User-Agent': options.userAgent }))
+    const headers = { 'User-Agent': options.userAgent }
+    const { response, body } = await requestFollowing(`${origin}/robots.txt`, () => headers, { isRobots: true })
     if (response.status >= 500) throw new Error(`Cannot read robots.txt: HTTP ${response.status}`)
     if (response.status !== 200) return () => true
     return parseRobots(body.toString('utf8'), options.userAgent.split('/')[0])
@@ -79,7 +83,9 @@ function createFetcher (options) {
   }
 
   return (url, referer) =>
-    requestFollowing(url, (target) => options.headersFor(target, referer), options.respectRobotsTxt ? checkRobots : undefined)
+    requestFollowing(url, (target) => options.headersFor(target, referer), {
+      check: options.respectRobotsTxt ? checkRobots : undefined
+    })
 }
 
 module.exports = { createFetcher }

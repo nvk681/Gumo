@@ -270,3 +270,32 @@ test('waits as long as Retry-After asks', async (t) => {
   const [first, second] = site.hits.filter((hit) => hit.path === '/')
   assert.ok(second.at - first.at >= 950)
 })
+
+test('decodes &amp; in links', async (t) => {
+  const site = await startSite(t, { '/': page('Home', ['/list?a=1&amp;b=2']), '/list?a=1&b=2': page('List') })
+  const { pages } = await crawl({ url: site.url() })
+  assert.equal(pages.length, 2)
+})
+
+test('does not download files that are not HTML', { timeout: 3000 }, async (t) => {
+  const site = await startSite(t, {
+    '/': page('Home', ['/video']),
+    '/video': (req, res) => {
+      res.writeHead(200, { 'content-type': 'video/mp4' })
+      res.write('first bytes') // and then never ends
+    }
+  })
+  const { pages } = await crawl({ url: site.url() })
+  assert.equal(pages.length, 2)
+  assert.match(pages[1].content, /binary content/)
+})
+
+test('robots.txt: is obeyed whatever its content type', async (t) => {
+  const site = await startSite(t, {
+    '/robots.txt': { headers: { 'content-type': 'application/octet-stream' }, body: 'User-agent: *\nDisallow: /a' },
+    '/': page('Home', ['/a']),
+    '/a': page('A')
+  })
+  await crawl({ url: site.url() })
+  assert.deepEqual(site.paths(), ['/'])
+})
