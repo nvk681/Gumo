@@ -12,6 +12,9 @@
   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 */
+const { createFetcher } = require('../libs/fetcher.js')
+const { version } = require('../package.json')
+
 function noop () {}
 
 function contains (listOrObj, value) {
@@ -24,29 +27,13 @@ function resolveUrl (base, link) {
   return URL.canParse(link, base) ? new URL(link, base).href : null
 }
 
-async function fetchRequest (options, callback) {
-  let error = null
-  let response = null
-  try {
-    const res = await fetch(options.url, { redirect: 'follow', headers: options.headers })
-    response = {
-      statusCode: res.status,
-      headers: Object.fromEntries(res.headers.entries()),
-      body: Buffer.from(await res.arrayBuffer()),
-      request: { uri: { href: res.url } },
-      _redirect: { redirects: [{ redirectUri: res.url }] }
-    }
-  } catch (err) {
-    error = err
-  }
-  // Outside the try block, so an error thrown by the callback is not mistaken for a failed request
-  callback.call(response || { _redirect: { redirects: [] } }, error, response, response && response.body)
-}
-
 const DEFAULT_DEPTH = 3
-const DEFAULT_MAX_CONCURRENT_REQUESTS = 5000
-const DEFAULT_MAX_REQUESTS_PER_SECOND = 5000
-const DEFAULT_USERAGENT = 'crawler/js-crawler'
+const DEFAULT_MAX_CONCURRENT_REQUESTS = 5
+const DEFAULT_MAX_REQUESTS_PER_SECOND = 5
+const DEFAULT_TIMEOUT = 30000
+const DEFAULT_RETRIES = 2
+const DEFAULT_RETRY_DELAY = 500
+const DEFAULT_USERAGENT = `gumo/${version} (+https://github.com/nvk681/Gumo)`
 
 /*
  * Executor that handles throttling and task processing rate.
@@ -127,6 +114,10 @@ function Crawler () {
   this.startUrl = null
   this.maxConcurrentRequests = DEFAULT_MAX_CONCURRENT_REQUESTS
   this.maxRequestsPerSecond = DEFAULT_MAX_REQUESTS_PER_SECOND
+  this.timeout = DEFAULT_TIMEOUT
+  this.retries = DEFAULT_RETRIES
+  this.retryDelay = DEFAULT_RETRY_DELAY
+  this.respectRobotsTxt = true
 
   // An empty whiteList allows everything. The blackList always wins.
   this.shouldCrawl = function (url) {
@@ -140,8 +131,6 @@ function Crawler () {
   // Urls that are queued for crawling, for some of them HTTP requests may not yet have been issued
   this._currentUrlsToCrawl = []
   this._concurrentRequestNumber = 0
-
-  this.request = fetchRequest
 }
 
 Crawler.prototype.configure = function (options) {
@@ -152,12 +141,37 @@ Crawler.prototype.configure = function (options) {
   this.headers = (options && options.headers) || this.headers //  accept custom headers
   this.maxConcurrentRequests = (options && options.maxConcurrentRequests) || this.maxConcurrentRequests
   this.maxRequestsPerSecond = (options && options.maxRequestsPerSecond) || this.maxRequestsPerSecond
+  // These may be 0 or false, so || would ignore them
+  this.timeout = options?.timeout ?? this.timeout
+  this.retries = options?.retries ?? this.retries
+  this.retryDelay = options?.retryDelay ?? this.retryDelay
+  this.respectRobotsTxt = options?.respectRobotsTxt ?? this.respectRobotsTxt
   this.shouldCrawl = (options && options.shouldCrawl) || this.shouldCrawl
   this.shouldCrawlLinksFrom = (options && options.shouldCrawlLinksFrom) || this.shouldCrawlLinksFrom
   this.onSuccess = noop
   this.onFailure = noop
   this.onAllFinished = noop
   return this
+}
+
+// Requests a page and passes (error, response) to the callback.
+Crawler.prototype.request = async function ({ url, referer }, callback) {
+  let error = null
+  let response = null
+  try {
+    const result = await this._fetch(url, referer)
+    response = {
+      statusCode: result.response.status,
+      headers: Object.fromEntries(result.response.headers.entries()),
+      body: result.body,
+      request: { uri: { href: result.url } },
+      redirects: result.visited
+    }
+  } catch (err) {
+    error = err
+  }
+  // Outside the try block, so an error thrown by the callback is not mistaken for a failed request
+  callback(error, response)
 }
 
 Crawler.prototype._createExecutor = function () {
@@ -189,6 +203,14 @@ Crawler.prototype.crawl = function (configParm, onSuccess, onFailure, onAllFinis
   this.onFailure = onFailure
   this.onAllFinished = onAllFinished
   this.startUrl = url
+  this._fetch = createFetcher({
+    userAgent: this.userAgent,
+    headersFor: (url, referer) => this._headersFor(url, referer),
+    timeout: this.timeout,
+    retries: this.retries,
+    retryDelay: this.retryDelay,
+    respectRobotsTxt: this.respectRobotsTxt
+  })
   this._crawlUrl(url, null, this.depth)
 
   return this
@@ -222,10 +244,9 @@ Crawler.prototype._requestUrl = function (options, callback) {
   self._startedCrawling(url)
   this.workExecutor.submit(function (options, callback) {
     self._concurrentRequestNumber++
-    self.request(options, function (error, response, body) {
-      self._redirects = this._redirect.redirects
+    self.request(options, function (error, response) {
       try {
-        callback(error, response, body)
+        callback(error, response)
       } finally {
         self._concurrentRequestNumber--
         self._finishedCrawling(url)
@@ -268,16 +289,18 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
 
   this._requestUrl({
     url: url,
-    headers: this._headersFor(url, referer)
+    referer: referer
   }, function (error, response) {
     if (self.knownUrls[url]) {
       // Was already crawled while the request has been processed, no need to call callbacks
       return
     }
     self.knownUrls[url] = true
-    self._redirects.forEach(function (redirect) {
-      self.knownUrls[redirect.redirectUri] = true
-    })
+    if (response) {
+      response.redirects.forEach(function (redirect) {
+        self.knownUrls[redirect] = true
+      })
+    }
     const isTextContent = self._isTextContent(response)
     const body = isTextContent ? self._getDecodedBody(response) : '<<...binary content (omitted by js-crawler)...>>'
 

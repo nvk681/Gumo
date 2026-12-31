@@ -41,7 +41,7 @@ gumo.prototype.configure = function (params) {
 
 /*
  * Crawls the site. Resolves when everything is written, with a summary:
- *   { pages, stored: { elasticsearch, neo4j }, errors: [{ stage, url, message }] }
+ *   { pages, blockedByRobots, stored: { elasticsearch, neo4j }, errors: [{ stage, url, message }] }
  * Problems during the crawl end up in errors. They do not reject the promise.
  */
 gumo.prototype.insert = function () {
@@ -59,7 +59,7 @@ gumo.prototype.insert = function () {
 }
 
 async function run (config) {
-  const summary = { pages: 0, stored: { elasticsearch: 0, neo4j: 0 }, errors: [] }
+  const summary = { pages: 0, blockedByRobots: 0, stored: { elasticsearch: 0, neo4j: 0 }, errors: [] }
 
   function report (stage, url, error) {
     // fetch() hides the real reason, such as ECONNREFUSED, in error.cause
@@ -136,7 +136,13 @@ async function crawl (config, stores, summary, report) {
             report('page', page.url, error)
           }
         },
-        ({ url, status, error }) => report('crawl', url, error || new Error(`HTTP ${status}`)),
+        ({ url, status, error }) => {
+          if (error?.code === 'ROBOTS_DISALLOWED') {
+            summary.blockedByRobots++
+          } else {
+            report('crawl', url, error || new Error(`HTTP ${status}`))
+          }
+        },
         resolve
       )
   })

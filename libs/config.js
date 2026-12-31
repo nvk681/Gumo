@@ -14,8 +14,11 @@ function defaultConfig () {
     headers: { Cookie: '' },
     saveOutputAsHtml: 'No',
     saveOutputAsJson: 'No',
-    maxRequestsPerSecond: 5000,
-    maxConcurrentRequests: 5000,
+    maxRequestsPerSecond: 5,
+    maxConcurrentRequests: 5,
+    timeout: 30000,
+    retries: 2,
+    respectRobotsTxt: true,
     whiteList: [],
     blackList: [],
     depth: 3,
@@ -77,6 +80,10 @@ function applyParams (config, params) {
   if (isObject(crawler)) {
     for (const key of ['url', 'saveOutputAsHtml', 'saveOutputAsJson', 'maxRequestsPerSecond', 'maxConcurrentRequests', 'depth']) {
       config[key] = crawler[key] || config[key]
+    }
+    // 0 and false are real choices here
+    for (const key of ['timeout', 'retries', 'respectRobotsTxt']) {
+      config[key] = crawler[key] ?? config[key]
     }
     for (const key of ['whiteList', 'blackList']) {
       if (Array.isArray(crawler[key])) config[key] = crawler[key]

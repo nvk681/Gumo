@@ -8,7 +8,7 @@ function crawl (config) {
   const pages = []
   const failures = []
   return new Promise((resolve) => {
-    const crawler = new Crawler().configure({ maxRequestsPerSecond: 200, maxConcurrentRequests: 5, depth: 3, ...config })
+    const crawler = new Crawler().configure({ maxRequestsPerSecond: 200, maxConcurrentRequests: 5, depth: 3, retries: 0, ...config })
     crawler.crawl(config, (p) => pages.push(p), (f) => failures.push(f), (urls) => resolve({ pages, failures, urls }))
   })
 }
@@ -164,4 +164,109 @@ test('reports a page once even when a redirect leads back to it', async (t) => {
   })
   const { pages } = await crawl({ url: site.url(), maxRequestsPerSecond: 30 })
   assert.deepEqual(pages.map((p) => p.url), [site.url('/'), site.url('/new')])
+})
+
+const robots = (body, status = 200) => ({ status, headers: { 'content-type': 'text/plain' }, body })
+
+test('robots.txt: blocked pages are not requested', async (t) => {
+  const site = await startSite(t, {
+    '/robots.txt': robots('User-agent: *\nDisallow: /private'),
+    '/': page('Home', ['/private/1', '/a']),
+    '/a': page('A')
+  })
+  const { failures } = await crawl({ url: site.url() })
+  assert.deepEqual(site.paths(), ['/', '/a'])
+  assert.equal(failures[0].error.code, 'ROBOTS_DISALLOWED')
+  assert.equal(site.hits.filter((hit) => hit.path === '/robots.txt').length, 1)
+})
+
+test('robots.txt: a redirect into a blocked page is not followed', async (t) => {
+  const site = await startSite(t, {
+    '/robots.txt': robots('User-agent: *\nDisallow: /private'),
+    '/': page('Home', ['/go']),
+    '/go': { status: 302, headers: { location: '/private' } },
+    '/private': page('Private')
+  })
+  await crawl({ url: site.url() })
+  assert.deepEqual(site.paths(), ['/', '/go'])
+})
+
+test('robots.txt: a server error blocks the site, a 404 does not', async (t) => {
+  const broken = await startSite(t, { '/robots.txt': robots('', 500), '/': page('Home') })
+  const { pages, failures } = await crawl({ url: broken.url() })
+  assert.equal(pages.length, 0)
+  assert.match(failures[0].error.message, /Cannot read robots\.txt: HTTP 500/)
+  const missing = await startSite(t, { '/': page('Home') })
+  assert.equal((await crawl({ url: missing.url() })).pages.length, 1)
+})
+
+test('robots.txt: can be turned off', async (t) => {
+  const site = await startSite(t, { '/robots.txt': robots('User-agent: *\nDisallow: /'), '/': page('Home') })
+  const { pages } = await crawl({ url: site.url(), respectRobotsTxt: false })
+  assert.equal(pages.length, 1)
+  assert.equal(site.hit('/robots.txt'), undefined)
+})
+
+test('robots.txt: cookies are not sent with the robots.txt request', async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  await crawl({ url: site.url(), headers: { Cookie: 'session=secret' } })
+  assert.equal(site.hit('/robots.txt').headers.cookie, undefined)
+})
+
+test('a redirect to another host does not receive the cookie', async (t) => {
+  const site = await startSite(t, { '/away': page('Away') })
+  site.routes['/'] = { status: 302, headers: { location: site.otherHostUrl('/away') } }
+  await crawl({ url: site.url(), headers: { Cookie: 'session=secret' } })
+  assert.equal(site.hit('/').headers.cookie, 'session=secret')
+  assert.equal(site.hit('/away').headers.cookie, undefined)
+})
+
+test('gives up on a redirect loop', async (t) => {
+  const site = await startSite(t, { '/': { status: 302, headers: { location: '/' } } })
+  const { failures } = await crawl({ url: site.url(), maxRequestsPerSecond: 200 })
+  assert.match(failures[0].error.message, /Too many redirects/)
+})
+
+test('a page that never answers times out', { timeout: 3000 }, async (t) => {
+  const site = await startSite(t, { '/': page('Home', ['/stuck']), '/stuck': () => {} })
+  const { pages, failures } = await crawl({ url: site.url(), timeout: 100 })
+  assert.equal(pages.length, 1)
+  assert.equal(failures[0].error.name, 'TimeoutError')
+})
+
+test('retries temporary failures and then succeeds', async (t) => {
+  const site = await startSite(t, {
+    '/': (req, res, hitNumber) => {
+      if (hitNumber === 1) return req.socket.destroy()
+      res.writeHead(hitNumber === 2 ? 503 : 200, { 'content-type': 'text/html', 'retry-after': '0' })
+      res.end(page('Home'))
+    }
+  })
+  const { pages, failures } = await crawl({ url: site.url(), retries: 2, retryDelay: 1 })
+  assert.equal(pages.length, 1)
+  assert.equal(failures.length, 0)
+  assert.equal(site.paths().length, 3)
+})
+
+test('stops retrying after the limit and never retries a 404', async (t) => {
+  const site = await startSite(t, {
+    '/': page('Home', ['/busy', '/missing']),
+    '/busy': { status: 503 }
+  })
+  const { failures } = await crawl({ url: site.url(), retries: 2, retryDelay: 1 })
+  assert.deepEqual(failures.map((f) => f.status).sort(), [404, 503])
+  assert.equal(site.paths().filter((path) => path === '/busy').length, 3)
+  assert.equal(site.paths().filter((path) => path === '/missing').length, 1)
+})
+
+test('waits as long as Retry-After asks', async (t) => {
+  const site = await startSite(t, {
+    '/': (req, res, hitNumber) => {
+      res.writeHead(hitNumber === 1 ? 429 : 200, { 'content-type': 'text/html', 'retry-after': '1' })
+      res.end(page('Home'))
+    }
+  })
+  await crawl({ url: site.url(), retries: 1, retryDelay: 1 })
+  const [first, second] = site.hits.filter((hit) => hit.path === '/')
+  assert.ok(second.at - first.at >= 950)
 })

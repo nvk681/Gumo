@@ -112,8 +112,9 @@ async function main (argv, { stdout = process.stdout, stderr = process.stderr, l
     const Gumo = loadGumo()
     const gumo = new Gumo()
     gumo.configure(options.config)
-    const { pages, stored, errors } = await gumo.insert()
+    const { pages, blockedByRobots, stored, errors } = await gumo.insert()
     stdout.write(`Crawled ${pages} pages. Stored ${stored.elasticsearch} in Elasticsearch and ${stored.neo4j} in Neo4j.\n`)
+    if (blockedByRobots > 0) stdout.write(`Skipped ${blockedByRobots} pages because of robots.txt.\n`)
     if (errors.length > 0) stderr.write(`${errors.length} problems were reported.\n`)
     // Broken links are normal on a real site. Anything else means data is missing.
     const lostData = errors.some((error) => error.stage !== 'crawl')

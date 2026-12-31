@@ -5,7 +5,7 @@ const path = require('node:path')
 const { page, startSite } = require('./helpers/site.js')
 const { loadGumo, waitFor } = require('./helpers/load-gumo.js')
 
-const fast = { maxRequestsPerSecond: 200, maxConcurrentRequests: 5 }
+const fast = { maxRequestsPerSecond: 200, maxConcurrentRequests: 5, retries: 0 }
 
 test('insert() before configure() is an error', (t) => {
   const { Gumo } = loadGumo(t)
@@ -224,7 +224,7 @@ test('config.json: its settings are used', limit, async (t) => {
   await gumo.insert()
   assert.equal([...elastic.docs.values()][0].index, 'from-file')
   assert.equal(neo4j.drivers[0].url, 'neo4j://file.test')
-  assert.equal(site.hits[0].headers.cookie, 'a=1')
+  assert.equal(site.hit('/').headers.cookie, 'a=1')
 })
 
 test('config.json: one that belongs to another tool does not break Gumo', limit, async (t) => {
@@ -255,7 +255,7 @@ test('does not send an empty Cookie header', limit, async (t) => {
   const site = await startSite(t, { '/': page('Home') })
   const { Gumo } = loadGumo(t)
   await crawlOnce(new Gumo(), site)
-  assert.equal('cookie' in site.hits[0].headers, false)
+  assert.equal('cookie' in site.hit('/').headers, false)
 })
 
 test('network errors say what went wrong', limit, async (t) => {
@@ -265,4 +265,35 @@ test('network errors say what went wrong', limit, async (t) => {
   const summary = await gumo.insert()
   assert.equal(summary.pages, 0)
   assert.doesNotMatch(summary.errors[0].message, /^fetch failed$/)
+})
+
+test('the defaults are gentle, and falsy settings are respected', (t) => {
+  const { Gumo } = loadGumo(t)
+  const gumo = new Gumo()
+  gumo.configure({})
+  const { maxRequestsPerSecond, maxConcurrentRequests, timeout, retries, respectRobotsTxt } = gumo._config
+  assert.deepEqual({ maxRequestsPerSecond, maxConcurrentRequests, timeout, retries, respectRobotsTxt },
+    { maxRequestsPerSecond: 5, maxConcurrentRequests: 5, timeout: 30000, retries: 2, respectRobotsTxt: true })
+  gumo.configure({ crawler: { retries: 0, respectRobotsTxt: false } })
+  assert.equal(gumo._config.retries, 0)
+  assert.equal(gumo._config.respectRobotsTxt, false)
+})
+
+test('config.json in the package matches the built-in defaults', (t) => {
+  const { Gumo } = loadGumo(t)
+  const { crawler: _path, ...defaults } = new Gumo()._config
+  const { crawler: _file, ...file } = require('../config.json')
+  assert.deepEqual(file, defaults)
+})
+
+test('pages blocked by robots.txt are counted, not reported as errors', limit, async (t) => {
+  const site = await startSite(t, {
+    '/robots.txt': { headers: { 'content-type': 'text/plain' }, body: 'User-agent: gumo\nDisallow: /no' },
+    '/': page('Home', ['/no'])
+  })
+  const { Gumo } = loadGumo(t)
+  const summary = await crawlOnce(new Gumo(), site)
+  assert.equal(summary.blockedByRobots, 1)
+  assert.deepEqual(summary.errors, [])
+  assert.match(site.hit('/').headers['user-agent'], /^gumo\/\d/)
 })
