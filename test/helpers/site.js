@@ -47,7 +47,8 @@ async function startSite (t, routes) {
     url: (path = '/') => `http://127.0.0.1:${port}${path}`,
     // Same server under a different hostname, to act as "another site".
     otherHostUrl: (path = '/') => `http://localhost:${port}${path}`,
-    paths: () => hits.map((hit) => hit.path),
+    // robots.txt is left out, because every crawl asks for it.
+    paths: () => hits.map((hit) => hit.path).filter((path) => path !== '/robots.txt'),
     hit: (path) => hits.find((hit) => hit.path === path)
   }
 }

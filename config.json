@@ -8,8 +8,11 @@
     },
     "saveOutputAsHtml": "No",
     "saveOutputAsJson": "No",
-    "maxRequestsPerSecond": 5000,
-    "maxConcurrentRequests": 5000,
+    "maxRequestsPerSecond": 5,
+    "maxConcurrentRequests": 5,
+    "timeout": 30000,
+    "retries": 2,
+    "respectRobotsTxt": true,
     "whiteList": [
 
     ],

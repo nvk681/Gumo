@@ -22,6 +22,7 @@ module.exports = [
         clearInterval: "readonly",
         URL: "readonly",
         fetch: "readonly",
+        AbortSignal: "readonly",
         structuredClone: "readonly",
       },
     },
