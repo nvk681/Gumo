@@ -1,5 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
 const { page, startSite } = require('./helpers/site.js')
 const { loadGumo, waitFor } = require('./helpers/load-gumo.js')
 
@@ -62,4 +64,205 @@ test('passes the configured connection settings to both clients', async (t) => {
   await waitFor(() => neo4j.nodes.length === 1, 'a node')
   assert.equal(elastic.clients[0].node, 'http://search.test:9200')
   assert.deepEqual(neo4j.drivers[0], { url: 'neo4j://graph.test', auth: { user: 'alice', password: 'test-only' } })
+})
+
+// Crawls a site once with a configured Gumo and returns the summary.
+function crawlOnce (gumo, site, crawler = {}) {
+  gumo.configure({ crawler: { url: site.url(), ...fast, ...crawler } })
+  return gumo.insert()
+}
+
+const limit = { timeout: 4000 }
+
+test('insert() resolves with a summary after both stores finish writing', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home', ['/a', '/missing']), '/a': page('A') })
+  const { Gumo, elastic, neo4j } = loadGumo(t)
+  elastic.delay = 50
+  neo4j.delay = () => 50
+  const summary = await crawlOnce(new Gumo(), site)
+  assert.equal(elastic.docs.size, 2)
+  assert.equal(neo4j.nodes.length, 2)
+  assert.equal(summary.pages, 2)
+  assert.deepEqual(summary.stored, { elasticsearch: 2, neo4j: 2 })
+  assert.deepEqual(summary.errors, [{ stage: 'crawl', url: site.url('/missing'), message: 'HTTP 404' }])
+})
+
+test('closes connections when the crawl is done', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const { Gumo, elastic, neo4j } = loadGumo(t)
+  await crawlOnce(new Gumo(), site)
+  assert.equal(neo4j.openSessions, 0)
+  assert.equal(neo4j.closed, neo4j.drivers.length)
+  assert.equal(elastic.closed, elastic.clients.length)
+})
+
+test('keeps the edge when the parent is written after the child', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home', ['/a']), '/a': page('A') })
+  const { Gumo, neo4j } = loadGumo(t)
+  neo4j.delay = (cypher, params) => params.link === site.url('/') ? 200 : 0
+  await crawlOnce(new Gumo(), site)
+  assert.deepEqual(neo4j.edges, [
+    { from: site.url('/'), type: 'links_to', to: site.url('/a') },
+    { from: site.url('/a'), type: 'links_from', to: site.url('/') }
+  ])
+  assert.deepEqual(neo4j.nodes.map((node) => node.title).sort(), ['A', 'Home'])
+})
+
+test('crawling again updates pages and does not duplicate edges', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home', ['/a']), '/a': page('Old title') })
+  const { Gumo, neo4j } = loadGumo(t)
+  const gumo = new Gumo()
+  await crawlOnce(gumo, site)
+  site.routes['/a'] = page('New title')
+  const summary = await crawlOnce(gumo, site)
+  assert.deepEqual(summary.errors, [])
+  assert.equal(neo4j.edges.length, 2)
+  assert.deepEqual(neo4j.nodes.map((node) => node.title).sort(), ['Home', 'New title'])
+})
+
+test('does not follow links on another site that mentions the start url', limit, async (t) => {
+  const site = await startSite(t, { '/deep': page('Deep') })
+  const lookalike = '/?next=' + site.url()
+  site.routes['/'] = page('Home', [site.otherHostUrl(lookalike)])
+  site.routes[lookalike] = page('Other', ['/deep'])
+  const { Gumo } = loadGumo(t)
+  await crawlOnce(new Gumo(), site)
+  assert.deepEqual(site.paths(), ['/', lookalike])
+})
+
+test('follows links on the whole host when starting from a sub-path', limit, async (t) => {
+  const site = await startSite(t, {
+    '/docs/': page('Docs', ['/blog']),
+    '/blog': page('Blog', ['/blog/1']),
+    '/blog/1': page('Post')
+  })
+  const { Gumo } = loadGumo(t)
+  await crawlOnce(new Gumo(), site, { url: site.url('/docs/') })
+  assert.deepEqual(site.paths(), ['/docs/', '/blog', '/blog/1'])
+})
+
+test('saves HTML and JSON files, creating the folders', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const { Gumo, cwd } = loadGumo(t)
+  await crawlOnce(new Gumo(), site, { saveOutputAsHtml: 'Yes', saveOutputAsJson: 'Yes' })
+  assert.match(fs.readFileSync(path.join(cwd, 'output/html/Home.html'), 'utf8'), /<title>Home/)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(cwd, 'output/json/Home.json'), 'utf8')).link, site.url())
+})
+
+test('a failed file write is reported and does not crash', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const { Gumo, elastic } = loadGumo(t, { output: 'a file where the folder should be' })
+  const summary = await crawlOnce(new Gumo(), site, { saveOutputAsHtml: 'Yes' })
+  assert.equal(summary.errors[0].stage, 'file')
+  assert.equal(elastic.docs.size, 1)
+})
+
+test('one failed write is reported and the other pages are still stored', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home', ['/a']), '/a': page('A') })
+  const { Gumo, elastic, neo4j } = loadGumo(t)
+  elastic.failOn = (doc) => doc.title === 'A' ? new Error('disk full') : null
+  const summary = await crawlOnce(new Gumo(), site)
+  assert.deepEqual(summary.stored, { elasticsearch: 1, neo4j: 2 })
+  assert.deepEqual(summary.errors, [{ stage: 'elasticsearch', url: site.url('/a'), message: 'disk full' }])
+  assert.equal(neo4j.nodes.length, 2)
+})
+
+test('an unreachable store is reported once and the other one still works', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home', ['/a']), '/a': page('A') })
+  const { Gumo, elastic, neo4j } = loadGumo(t)
+  neo4j.connectError = new Error('connection refused')
+  const summary = await crawlOnce(new Gumo(), site)
+  assert.deepEqual(summary.errors, [{ stage: 'neo4j', url: null, message: 'connection refused' }])
+  assert.equal(elastic.docs.size, 2)
+  assert.equal(neo4j.closed, 1)
+})
+
+test('does not crawl when there is nowhere to save pages', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const { Gumo, elastic, neo4j } = loadGumo(t)
+  neo4j.connectError = new Error('connection refused')
+  elastic.connectError = new Error('connection refused')
+  const summary = await crawlOnce(new Gumo(), site)
+  assert.equal(site.hits.length, 0)
+  assert.equal(summary.pages, 0)
+  assert.equal(summary.errors.length, 2)
+})
+
+test('an existing index is not an error', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const { Gumo, elastic } = loadGumo(t)
+  elastic.indices.add('gumo')
+  const summary = await crawlOnce(new Gumo(), site)
+  assert.deepEqual(summary.errors, [])
+})
+
+test('two instances do not share settings', limit, async (t) => {
+  const one = await startSite(t, { '/': page('One') })
+  const two = await startSite(t, { '/': page('Two') })
+  const { Gumo, elastic } = loadGumo(t)
+  const a = new Gumo()
+  const b = new Gumo()
+  a.configure({ elastic: { index: 'one' }, crawler: { url: one.url(), ...fast } })
+  b.configure({ elastic: { index: 'two' }, crawler: { url: two.url(), ...fast } })
+  await Promise.all([a.insert(), b.insert()])
+  assert.deepEqual([...elastic.docs.values()].map((doc) => [doc.index, doc.title]).sort(), [['one', 'One'], ['two', 'Two']])
+})
+
+test('config.json: its settings are used', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const { Gumo, elastic, neo4j } = loadGumo(t, {
+    'config.json': JSON.stringify({
+      url: site.url(),
+      crawler: './crawler/crawler.js',
+      headers: { Cookie: 'a=1' },
+      index: 'from-file',
+      neo4j: { url: 'neo4j://file.test', auth: { user: 'u', password: 'p' } }
+    })
+  })
+  const gumo = new Gumo()
+  gumo.configure()
+  await gumo.insert()
+  assert.equal([...elastic.docs.values()][0].index, 'from-file')
+  assert.equal(neo4j.drivers[0].url, 'neo4j://file.test')
+  assert.equal(site.hits[0].headers.cookie, 'a=1')
+})
+
+test('config.json: one that belongs to another tool does not break Gumo', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const { Gumo } = loadGumo(t, { 'config.json': '{"name":"my-app","crawler":{"bot":true},"headers":"x","neo4j":null}' })
+  const summary = await crawlOnce(new Gumo(), site)
+  assert.equal(summary.pages, 1)
+})
+
+test('keeps writing when the index cannot be created', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const { Gumo, elastic } = loadGumo(t)
+  elastic.createError = new Error('not allowed to create indices')
+  const summary = await crawlOnce(new Gumo(), site)
+  assert.equal(elastic.docs.size, 1)
+  assert.deepEqual(summary.errors, [{ stage: 'elasticsearch', url: null, message: 'not allowed to create indices' }])
+})
+
+test('an Elasticsearch user without cluster rights can still write', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const { Gumo, elastic } = loadGumo(t)
+  elastic.connectError = Object.assign(new Error('forbidden'), { meta: { statusCode: 403 } })
+  const summary = await crawlOnce(new Gumo(), site)
+  assert.equal(summary.stored.elasticsearch, 1)
+})
+
+test('does not send an empty Cookie header', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const { Gumo } = loadGumo(t)
+  await crawlOnce(new Gumo(), site)
+  assert.equal('cookie' in site.hits[0].headers, false)
+})
+
+test('network errors say what went wrong', limit, async (t) => {
+  const { Gumo } = loadGumo(t)
+  const gumo = new Gumo()
+  gumo.configure({ crawler: { url: 'http://127.0.0.1:1/', ...fast } })
+  const summary = await gumo.insert()
+  assert.equal(summary.pages, 0)
+  assert.doesNotMatch(summary.errors[0].message, /^fetch failed$/)
 })

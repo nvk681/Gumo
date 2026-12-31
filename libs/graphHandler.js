@@ -1,56 +1,40 @@
-const neo4j = require('neo4j-driver');
+const neo4j = require('neo4j-driver')
 
-module.exports = async function(config, eventEmitter) {
-    const creds = config.neo4j.auth;
-    const driver = neo4j.driver(config.neo4j.url, neo4j.auth.basic(creds.user, creds.password));
+// IF NOT EXISTS keeps this safe to run on every crawl.
+const CREATE_CONSTRAINT =
+  'CREATE CONSTRAINT page_link_unique IF NOT EXISTS FOR (n:Page) REQUIRE n.link IS UNIQUE'
 
-    createUniqueConstraint(driver);
+// MERGE on link alone, so crawling a page again updates its node instead of creating a second one.
+const SAVE_PAGE = `
+  MERGE (b:Page {link: $link})
+  SET b.pid = $hash, b.parent = $parent, b.title = $title`
 
-    var eventCount = 0;
+// The parent may not be written yet. MERGE creates it if needed, and its own write fills in the rest.
+const SAVE_PAGE_WITH_PARENT = `${SAVE_PAGE}
+  MERGE (a:Page {link: $parent})
+  SET a.pid = $parentHash
+  MERGE (a)-[:links_to]->(b)
+  MERGE (b)-[:links_from]->(a)`
 
-    eventEmitter.on("readPage", async msg => {
-        console.log(`GraphDB new event(${++eventCount}) received: `, msg);
+module.exports = function createGraphStore (config) {
+  const { user, password } = config.neo4j.auth
+  const driver = neo4j.driver(config.neo4j.url, neo4j.auth.basic(user, password))
 
-        const session = driver.session();
-
-        try {
-            await createNode(session, msg);
-            await createNodesRelationship(session, msg);
-        } catch (error) {
-            console.log('GraphDB update exception occurred: ', error);
-        } finally {
-            await session.close();
-        }
-    });
-};
-
-var createNode = async function(session, data) {
-    await session.writeTransaction(tx =>
-        tx.run(
-            'MERGE (:Page{pid: $hash, link: $link, parent: $parent, title: $title})', data
-        )
-    );
-};
-
-var createNodesRelationship = async function(session, data) {
-    await session.writeTransaction(tx =>
-        tx.run(
-            "MATCH (a:Page), (b:Page) WHERE b.link = $link AND a.link = $parent CREATE (a)-[r1:links_to]->(b), (b)-[r2:links_from]->(a)", data
-        )
-    );
-};
-
-var createUniqueConstraint = async function(driver) {
-    const session = driver.session();
+  async function write (cypher, params) {
+    const session = driver.session()
     try {
-        await session.writeTransaction(tx =>
-            tx.run(
-                "CREATE CONSTRAINT page_link_unique FOR (n:Page) REQUIRE n.link IS UNIQUE"
-            )
-        );
-    } catch (error) {
-        console.log('GraphDB constraint exception occurred: ', error);
+      await session.executeWrite((tx) => tx.run(cypher, params))
     } finally {
-        await session.close();
+      await session.close()
     }
-};
+  }
+
+  return {
+    name: 'neo4j',
+    connect: () => driver.verifyConnectivity(),
+    prepare: () => write(CREATE_CONSTRAINT),
+    save: ({ link, hash, parent, parentHash, title }) =>
+      write(parent ? SAVE_PAGE_WITH_PARENT : SAVE_PAGE, { link, hash, parent, parentHash, title }),
+    close: () => driver.close()
+  }
+}

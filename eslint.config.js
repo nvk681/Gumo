@@ -22,10 +22,11 @@ module.exports = [
         clearInterval: "readonly",
         URL: "readonly",
         fetch: "readonly",
+        structuredClone: "readonly",
       },
     },
     rules: {
-      "no-unused-vars": ["warn", { argsIgnorePattern: "^_" }],
+      "no-unused-vars": ["warn", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }],
     },
   },
 ];

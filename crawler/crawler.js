@@ -253,6 +253,7 @@ Crawler.prototype._headersFor = function (url, referer) {
   const isTrusted = target.hostname === start.hostname &&
     (target.protocol === start.protocol || target.protocol === 'https:')
   const headers = isTrusted ? { ...this.headers } : {}
+  if (!headers.Cookie) delete headers.Cookie
   headers['User-Agent'] = this.userAgent
   if (referer) headers.Referer = referer
   return headers

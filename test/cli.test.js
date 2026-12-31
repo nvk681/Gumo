@@ -6,10 +6,11 @@ const path = require('node:path')
 const { execFile } = require('node:child_process')
 const { promisify } = require('node:util')
 const { main } = require('../libs/cli.js')
+const { page, startSite } = require('./helpers/site.js')
 const { version } = require('../package.json')
 
 // Runs the CLI with a stand-in Gumo that records what it was asked to do.
-async function run (argv, insert = async () => {}) {
+async function run (argv, insert = async () => ({ pages: 1, stored: { elasticsearch: 1, neo4j: 1 }, errors: [] })) {
   const result = { out: '', err: '', configs: [], inserts: 0 }
   class Gumo {
     configure (config) { result.configs.push(config) }
@@ -89,4 +90,21 @@ test('the published bin file runs', async () => {
   const bin = path.join(__dirname, '..', pkg.bin.gumo)
   const { stdout } = await promisify(execFile)(process.execPath, [bin, '--help'])
   assert.match(stdout, /^Usage: gumo/)
+})
+
+test('a full crawl prints a summary and exits by itself', { timeout: 10000 }, async (t) => {
+  const site = await startSite(t, { '/': page('Home', ['/a']), '/a': page('A') })
+  const args = ['-r', path.join(__dirname, 'helpers', 'preload-fakes.js'), path.join(__dirname, '..', 'bin', 'gumo.js')]
+  const { stdout } = await promisify(execFile)(process.execPath, [...args, '--url', site.url()], { cwd: os.tmpdir(), timeout: 8000 })
+  assert.match(stdout, /Crawled 2 pages\. Stored 2 in Elasticsearch and 2 in Neo4j\./)
+})
+
+test('exits with 1 when a store failed, but not for a broken link', async () => {
+  const summary = { pages: 1, stored: { elasticsearch: 1, neo4j: 1 } }
+  const brokenLink = await run(['--url', 'https://a.test'], async () => ({ ...summary, errors: [{ stage: 'crawl', url: 'x', message: 'HTTP 404' }] }))
+  assert.equal(brokenLink.code, 0)
+  const badStore = await run(['--url', 'https://a.test'], async () => ({ ...summary, errors: [{ stage: 'neo4j', url: null, message: 'refused' }] }))
+  assert.equal(badStore.code, 1)
+  const nothing = await run(['--url', 'https://a.test'], async () => ({ pages: 0, stored: { elasticsearch: 0, neo4j: 0 }, errors: [] }))
+  assert.equal(nothing.code, 1)
 })
