@@ -106,7 +106,7 @@ When using Gumo as a dependency (e.g. `require('gumo')` with no `config.json` in
 | -------- | ------------------------------------ |
 | `npm run dev` | Run the crawler (`node index.js`).   |
 | `npm run lint` | Run [ESLint](https://eslint.org/) on the project (see `eslint.config.js`). |
-| `npm test`    | Run tests (placeholder until tests are added). |
+| `npm test`    | Run the tests with Node's built-in runner. They use a local test site and in-memory stores, so no databases are needed. |
 
 CI runs on [GitHub Actions](https://github.com/nvk681/Gumo/actions) (Node 24, lint + test) on push/PR to `main`/`master`.
 
