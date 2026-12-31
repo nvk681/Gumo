@@ -30,15 +30,12 @@ function createFetcher (options) {
   async function request (url, headers) {
     for (let attempt = 0; ; attempt++) {
       let response = null
-      let failure = null
       try {
         response = await fetch(url, { redirect: 'manual', headers, signal: AbortSignal.timeout(options.timeout) })
         const body = Buffer.from(await response.arrayBuffer())
-        if (!RETRY_CODES.includes(response.status)) return { response, body }
-        if (attempt >= options.retries) return { response, body }
+        if (!RETRY_CODES.includes(response.status) || attempt >= options.retries) return { response, body }
       } catch (error) {
-        failure = error
-        if (attempt >= options.retries) throw failure
+        if (attempt >= options.retries) throw error
       }
       const backoff = options.retryDelay * 2 ** attempt
       await sleep(Math.min(Math.max(backoff, retryAfter(response)), MAX_RETRY_WAIT))

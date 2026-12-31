@@ -45,18 +45,14 @@
         "node": ">=24.0.0"
     },
     "dependencies": {
-        "cheerio": "^1.0.0-rc.2",
-        "events": "^3.3.0",
-        "get-json": "^1.0.0",
-        "html2json": "^1.0.2",
-        "js-crawler": "^0.3.19",
-        "md5": "^2.3.0",
-        "neo4j-driver": "^5.0.0",
-        "sanitize-filename": "^1.6.3",
-        "@elastic/elasticsearch": "^8.0.0"
+        "@elastic/elasticsearch": "^9.6.1",
+        "cheerio": "^1.2.0",
+        "neo4j-driver": "^6.3.2",
+        "sanitize-filename": "^1.6.5"
     },
     "devDependencies": {
-        "eslint": "^9.0.0"
+        "@eslint/js": "^10.0.1",
+        "eslint": "^10.17.0"
     },
     "files": [
         "gumo.js",
