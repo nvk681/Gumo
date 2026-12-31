@@ -1,5 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const { gzipSync } = require('node:zlib')
 const Crawler = require('../crawler/crawler.js')
 const { page, startSite } = require('./helpers/site.js')
 
@@ -23,6 +24,63 @@ test('follows links and reports every page once', async (t) => {
   assert.deepEqual(pages.map((p) => p.url).sort(), [site.url('/'), site.url('/a'), site.url('/b')])
   assert.deepEqual(site.paths().sort(), ['/', '/a', '/b'])
   assert.equal(failures.length, 0)
+})
+
+test('decodes HTML using the Content-Type charset rather than Content-Encoding', async (t) => {
+  const html = page('Caf\u00e9')
+  const latin1 = Buffer.from(html, 'latin1')
+  const site = await startSite(t, {
+    '/': {
+      headers: { 'content-type': 'text/html; charset=ISO-8859-1' },
+      body: latin1
+    }
+  })
+  const { pages, failures } = await crawl({ url: site.url() })
+  assert.equal(failures.length, 0)
+  assert.equal(pages.length, 1)
+  assert.equal(pages[0].body, html)
+  assert.equal(pages[0].html.title, 'Caf\u00e9')
+})
+
+test('honors a quoted, case-insensitive charset even when the response is compressed', async (t) => {
+  const html = page('Caf\u00e9')
+  const site = await startSite(t, {
+    '/': {
+      headers: { 'content-type': 'text/html; Charset="ISO-8859-1"', 'content-encoding': 'gzip' },
+      body: gzipSync(Buffer.from(html, 'latin1'))
+    }
+  })
+  const { pages, failures } = await crawl({ url: site.url() })
+  assert.equal(failures.length, 0)
+  assert.equal(pages[0].body, html)
+  assert.equal(pages[0].html.title, 'Caf\u00e9')
+})
+
+test('decodes an HTML page in Shift_JIS', async (t) => {
+  const title = '\u65e5\u672c\u8a9e'
+  const bytes = Buffer.concat([
+    Buffer.from('<title>'), Buffer.from([0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea]), Buffer.from('</title>')
+  ])
+  const site = await startSite(t, {
+    '/': { headers: { 'content-type': 'text/html; charset=Shift_JIS' }, body: bytes }
+  })
+  const { pages, failures } = await crawl({ url: site.url() })
+  assert.equal(failures.length, 0)
+  assert.equal(pages[0].html.title, title)
+})
+
+test('falls back to UTF-8 for missing or unknown charsets', async (t) => {
+  const html = page('Caf\u00e9')
+  const site = await startSite(t, {
+    '/': { headers: { 'content-type': 'text/html' }, body: Buffer.from(html) },
+    '/unknown': { headers: { 'content-type': 'text/html; charset=not-an-encoding' }, body: Buffer.from(html) }
+  })
+  for (const path of ['/', '/unknown']) {
+    const { pages, failures } = await crawl({ url: site.url(path) })
+    assert.equal(failures.length, 0)
+    assert.equal(pages[0].body, html)
+    assert.equal(pages[0].html.title, 'Caf\u00e9')
+  }
 })
 
 test('stops at the configured depth', async (t) => {
