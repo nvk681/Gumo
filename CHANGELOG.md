@@ -1,23 +1,70 @@
 # Changelog
 
+## [3.0.0] - Unreleased
+
+### Breaking
+
+- **Slower by default:** 5 requests per second and 5 at a time, instead of 5000. Set `maxRequestsPerSecond` and `maxConcurrentRequests` to change it.
+- **robots.txt is respected.** Set `crawler.respectRobotsTxt: false` to turn it off for sites you own.
+- **Elasticsearch 9:** the client is now version 9, which needs an Elasticsearch 9 server. Stay on Gumo 2 if you run Elasticsearch 8.
+- **Neo4j 4.4 or newer:** the driver is now version 6.
+- **Link following uses the exact hostname** of the start URL, not a text match. A crawl that starts at `/docs/` now also follows links on the rest of that host.
+- The User-Agent is now `gumo/<version>` instead of `crawler/js-crawler`.
+- Page text no longer contains the contents of `<script>`, `<style>` and `<noscript>` markup.
+- Each `new gumo()` has its own settings. Before, all instances shared them, so call `configure()` on each one.
+- `insert()` throws `Error` objects instead of strings, and full responses are no longer printed to the console.
+
+### Added
+
+- Command line: `npx gumo --url <site>` with `--depth`, `--config` and `--help` ([#1]).
+- `insert()` returns a promise that resolves when both stores have finished, with counts and a list of errors. It closes its connections, so your program can exit.
+- Timeouts (`crawler.timeout`) and retries (`crawler.retries`), including support for `Retry-After`.
+- Tests with the built-in `node:test` runner ([#3]), and a CI job that uses real databases.
+- `docker-compose.yml`, `CONTRIBUTING.md`, and issue and pull request templates.
+- Tested on Node.js 24 and 26. Node.js 24 is still the minimum.
+
+### Fixed
+
+- **Security:** the configured `Cookie` was sent to every external site a page linked to. Custom headers now only go to the start host.
+- A crawl never finished when a queued page was also reached through a redirect.
+- The `Referer` header was often wrong, and was the text `null` on the first request.
+- Links in Neo4j were lost when a page was written before its parent, and duplicated when crawling again.
+- Crawling a page again failed in Neo4j when its title had changed.
+- `saveOutputAsHtml` and `saveOutputAsJson` crashed when the `output` folder did not exist.
+- A `config.json` from another tool, or a copy of Gumo's own file, could stop Gumo from loading.
+- Links containing `&amp;` pointed to the wrong page.
+- The standard `keywords` meta tag is now read. Only `key-words` was before.
+- The README example used `myIndex`, which Elasticsearch rejects because index names must be lowercase.
+
+### Changed
+
+- Pages are read in one pass with `htmlparser2`. Files that are not HTML are no longer downloaded in full.
+- Removed `cheerio`, `events`, `get-json`, `html2json`, `js-crawler` and `md5`. Page ids did not change.
+
+[3.0.0]: https://github.com/nvk681/Gumo/compare/v2.0.2...v3.0.0
+[#1]: https://github.com/nvk681/Gumo/issues/1
+[#3]: https://github.com/nvk681/Gumo/issues/3
+
 ## [2.0.2] - 2026-11-24
 
 ### Fixed
 
 - Corrected the author's surname spelling (Nuthalapati) in `package.json` contributors and `LICENSE`.
 
-[2.0.2]: https://github.com/nvk681/Gumo/compare/v2.0.1...v2.0.2
+[2.0.2]: https://github.com/nvk681/Gumo/compare/09fc4ff...v2.0.2
 
-## [2.0.1] - 2025-02-17
+## [2.0.1] - 2026-02-18
 
 ### Changed
 
 - README: Neo4j 4.0+ requirement, Elasticsearch section (current client API), note on using as a dependency without `config.json`, and Changelog link.
 - In-code comment clarifying that default config is only used when `config.json` is missing.
 
-[2.0.1]: https://github.com/nvk681/Gumo/compare/v2.0.0...v2.0.1
+[2.0.1]: https://github.com/nvk681/Gumo/compare/v1.0.7...09fc4ff
 
-## [2.0.0] - 2025-02-17
+## 2.0.0 - never released
+
+This version was not published to npm or tagged. Its changes were released in 2.0.1.
 
 ### Breaking
 
@@ -30,7 +77,6 @@
 - Config can be omitted: if `config.json` is not found in the current directory, in-package defaults are used so `require('gumo')` works when used as a dependency.
 - ESLint 9 + flat config; `npm run lint`.
 - CI (GitHub Actions) on Node 24; `package-lock.json` for reproducible installs.
-- `docs/DEPENDENCY_MODERNIZATION.md` and `NODE_UPGRADE_PLAN.md` (repo-only; not in npm package).
 
 ### Changed
 
@@ -42,4 +88,3 @@
 - Neo4j transaction callbacks now return the `tx.run()` promise so writes complete correctly.
 - Crawler works when run without a `config.json` in CWD (uses inline defaults).
 
-[2.0.0]: https://github.com/nvk681/Gumo/compare/v1.0.7...v2.0.0
