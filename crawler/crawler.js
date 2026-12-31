@@ -13,14 +13,10 @@
 
 */
 const { createFetcher } = require('../libs/fetcher.js')
+const { parseHtml } = require('../libs/html.js')
 const { version } = require('../package.json')
 
 function noop () {}
-
-function contains (listOrObj, value) {
-  if (Array.isArray(listOrObj)) return listOrObj.includes(value)
-  return Object.prototype.hasOwnProperty.call(listOrObj, value)
-}
 
 // Resolves a link against a base URL. Returns null when the result is not a valid URL.
 function resolveUrl (base, link) {
@@ -98,13 +94,13 @@ function Crawler () {
      * Urls that the Crawler has visited, as some pages may be in the middle of a redirect chain, not all the knownUrls will be actually
      * reported in the onSuccess or onFailure callbacks, only the final urls in the corresponding redirect chains
      */
-  this.knownUrls = {}
+  this.knownUrls = new Set()
 
   /*
      * Urls that were reported in the onSuccess or onFailure callbacks. this.crawledUrls is a subset of this.knownUrls, and matches it
      * iff there were no redirects while crawling.
      */
-  this.crawledUrls = []
+  this.crawledUrls = new Set()
   this.depth = DEFAULT_DEPTH
   this.ignoreRelative = false
   this.userAgent = DEFAULT_USERAGENT
@@ -129,7 +125,7 @@ function Crawler () {
     return true
   }
   // Urls that are queued for crawling, for some of them HTTP requests may not yet have been issued
-  this._currentUrlsToCrawl = []
+  this._currentUrlsToCrawl = new Set()
   this._concurrentRequestNumber = 0
 }
 
@@ -216,18 +212,10 @@ Crawler.prototype.crawl = function (configParm, onSuccess, onFailure, onAllFinis
   return this
 }
 
-Crawler.prototype._startedCrawling = function (url) {
-  if (this._currentUrlsToCrawl.indexOf(url) < 0) {
-    this._currentUrlsToCrawl.push(url)
-  }
-}
-
 Crawler.prototype._finishedCrawling = function (url) {
-  const indexOfUrl = this._currentUrlsToCrawl.indexOf(url)
-
-  this._currentUrlsToCrawl.splice(indexOfUrl, 1)
-  if (this._currentUrlsToCrawl.length === 0) {
-    this.onAllFinished && this.onAllFinished(this.crawledUrls)
+  this._currentUrlsToCrawl.delete(url)
+  if (this._currentUrlsToCrawl.size === 0) {
+    this.onAllFinished && this.onAllFinished([...this.crawledUrls])
     this.workExecutor && this.workExecutor.stop()
   }
 }
@@ -237,11 +225,11 @@ Crawler.prototype._requestUrl = function (options, callback) {
   const url = options.url
 
   // Do not request a url if it has already been crawled
-  if (contains(self._currentUrlsToCrawl, url) || contains(self.knownUrls, url)) {
+  if (self._currentUrlsToCrawl.has(url) || self.knownUrls.has(url)) {
     return
   }
 
-  self._startedCrawling(url)
+  self._currentUrlsToCrawl.add(url)
   this.workExecutor.submit(function (options, callback) {
     self._concurrentRequestNumber++
     self.request(options, function (error, response) {
@@ -255,7 +243,7 @@ Crawler.prototype._requestUrl = function (options, callback) {
   }, null, [options, callback], function shouldSkip () {
     // The url may have become known while queued, for example as the target of a redirect.
     // It must still be marked as finished, otherwise the crawl never ends.
-    const shouldSkipUrl = contains(self.knownUrls, url) || !self.shouldCrawl(url)
+    const shouldSkipUrl = self.knownUrls.has(url) || !self.shouldCrawl(url)
     if (shouldSkipUrl) {
       self._finishedCrawling(url)
     }
@@ -281,7 +269,7 @@ Crawler.prototype._headersFor = function (url, referer) {
 }
 
 Crawler.prototype._crawlUrl = function (url, referer, depth) {
-  if ((depth === 0) || this.knownUrls[url]) {
+  if ((depth === 0) || this.knownUrls.has(url)) {
     return
   }
 
@@ -291,14 +279,14 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
     url: url,
     referer: referer
   }, function (error, response) {
-    if (self.knownUrls[url]) {
+    if (self.knownUrls.has(url)) {
       // Was already crawled while the request has been processed, no need to call callbacks
       return
     }
-    self.knownUrls[url] = true
+    self.knownUrls.add(url)
     if (response) {
       response.redirects.forEach(function (redirect) {
-        self.knownUrls[redirect] = true
+        self.knownUrls.add(redirect)
       })
     }
     const isTextContent = self._isTextContent(response)
@@ -307,9 +295,11 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
     if (!error && (response.statusCode === 200)) {
       // If no redirects, then response.request.uri.href === url, otherwise last url
       const lastUrlInRedirectChain = response.request.uri.href
-      const wasReported = self.crawledUrls.includes(lastUrlInRedirectChain)
+      const wasReported = self.crawledUrls.has(lastUrlInRedirectChain)
       if (!wasReported && self.shouldCrawl(lastUrlInRedirectChain)) {
+        const html = isTextContent ? parseHtml(body) : null
         self.onSuccess({
+          html: html, // the parsed page, so nobody has to parse it again
           url: lastUrlInRedirectChain,
           status: response.statusCode,
           content: body,
@@ -318,10 +308,9 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
           body: body,
           referer: referer || ''
         })
-        self.knownUrls[lastUrlInRedirectChain] = true
-        self.crawledUrls.push(lastUrlInRedirectChain)
+        self.crawledUrls.add(lastUrlInRedirectChain)
         if (self.shouldCrawlLinksFrom(lastUrlInRedirectChain) && depth > 1 && isTextContent) {
-          self._crawlUrls(self._getAllUrls(lastUrlInRedirectChain, body), lastUrlInRedirectChain, depth - 1)
+          self._crawlUrls(self._getAllUrls(lastUrlInRedirectChain, html), lastUrlInRedirectChain, depth - 1)
         }
       }
     } else if (self.onFailure) {
@@ -334,7 +323,7 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
         body: body,
         referer: referer || ''
       })
-      self.crawledUrls.push(url)
+      self.crawledUrls.add(url)
     }
   })
 }
@@ -360,43 +349,16 @@ Crawler.prototype._getDecodedBody = function (response) {
   return decodedBody
 }
 
-Crawler.prototype._stripComments = function (str) {
-  return str.replace(/<!--.*?-->/g, '')
-}
-
-Crawler.prototype._getBaseUrl = function (defaultBaseUrl, body) {
-  /*
-     * Resolving the base url following
-     * the algorithm from https://www.w3.org/TR/html5/document-metadata.html#the-base-element
-     */
-  const baseUrlRegex = /<base href="(.*?)">/
-  const baseUrlInPage = body.match(baseUrlRegex)
-  if (!baseUrlInPage) {
-    return defaultBaseUrl
+// Returns the absolute http(s) links of a page, without duplicates and without #fragments.
+Crawler.prototype._getAllUrls = function (pageUrl, html) {
+  const baseUrl = (html.base && resolveUrl(pageUrl, html.base)) || pageUrl
+  const urls = new Set()
+  for (const link of html.links) {
+    if (this.ignoreRelative && !link.includes('://')) continue
+    const url = resolveUrl(baseUrl, link.split('#')[0])
+    if (url && /^https?:/.test(url) && this.shouldCrawl(url)) urls.add(url)
   }
-
-  return resolveUrl(defaultBaseUrl, baseUrlInPage[1]) || defaultBaseUrl
-}
-
-Crawler.prototype._isLinkProtocolSupported = function (link) {
-  return /^https?:/.test(link)
-}
-
-Crawler.prototype._getAllUrls = function (defaultBaseUrl, body) {
-  const self = this
-  body = this._stripComments(body)
-  const baseUrl = this._getBaseUrl(defaultBaseUrl, body)
-  const linksRegex = self.ignoreRelative ? /<a[^>]+?href=["'].*?:\/\/.*?["']/gmi : /<a[^>]+?href=["'].*?["']/gmi
-  const links = body.match(linksRegex) || []
-
-  const mapped = links.map(function (link) {
-    const match = /href=["'](.*?)[#"']/i.exec(link)
-    return resolveUrl(baseUrl, match[1])
-  })
-  const uniq = [...new Set(mapped)]
-  return uniq.filter(function (link) {
-    return link && self._isLinkProtocolSupported(link) && self.shouldCrawl(link)
-  })
+  return [...urls]
 }
 
 Crawler.prototype._crawlUrls = function (urls, referer, depth) {
