@@ -1,0 +1,43 @@
+// Runs Gumo against real databases. Start them with: docker compose up -d --wait
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const neo4j = require('neo4j-driver')
+const { Client } = require('@elastic/elasticsearch')
+const Gumo = require('../../gumo.js')
+const { page, startSite } = require('../helpers/site.js')
+
+test('stores pages and links, and crawling again does not duplicate them', { timeout: 60000 }, async (t) => {
+  const site = await startSite(t, {
+    '/': page('Home', ['/a', '/b']),
+    '/a': page('A', ['/b']),
+    '/b': page('Old title')
+  })
+  const index = `gumo-test-${process.pid}`
+  const elastic = new Client({ node: 'http://localhost:9200' })
+  const driver = neo4j.driver('neo4j://localhost', neo4j.auth.basic('neo4j', 'gumo123'))
+  const query = async (cypher) => (await driver.executeQuery(cypher, { site: site.url() })).records
+  t.after(async () => {
+    await query('MATCH (p:Page) WHERE p.link STARTS WITH $site DETACH DELETE p')
+    await elastic.indices.delete({ index, ignore_unavailable: true })
+    await driver.close()
+    await elastic.close()
+  })
+
+  const gumo = new Gumo()
+  gumo.configure({ elastic: { index }, crawler: { url: site.url(), maxRequestsPerSecond: 50 } })
+  const first = await gumo.insert()
+  assert.deepEqual(first, { pages: 3, blockedByRobots: 0, stored: { elasticsearch: 3, neo4j: 3 }, errors: [] })
+
+  site.routes['/b'] = page('New title')
+  const second = await gumo.insert()
+  assert.deepEqual(second.errors, [])
+
+  await elastic.indices.refresh({ index })
+  assert.equal((await elastic.count({ index })).count, 3)
+
+  const titles = await query('MATCH (p:Page) WHERE p.link STARTS WITH $site RETURN p.title AS title ORDER BY title')
+  assert.deepEqual(titles.map((record) => record.get('title')), ['A', 'Home', 'New title'])
+
+  const edges = await query('MATCH (a:Page)-[r]->(b:Page) WHERE a.link STARTS WITH $site RETURN type(r) AS type ORDER BY type')
+  assert.deepEqual(edges.map((record) => record.get('type')), ['links_from', 'links_from', 'links_to', 'links_to'])
+})
