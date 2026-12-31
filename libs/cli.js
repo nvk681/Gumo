@@ -112,8 +112,12 @@ async function main (argv, { stdout = process.stdout, stderr = process.stderr, l
     const Gumo = loadGumo()
     const gumo = new Gumo()
     gumo.configure(options.config)
-    await gumo.insert()
-    return 0
+    const { pages, stored, errors } = await gumo.insert()
+    stdout.write(`Crawled ${pages} pages. Stored ${stored.elasticsearch} in Elasticsearch and ${stored.neo4j} in Neo4j.\n`)
+    if (errors.length > 0) stderr.write(`${errors.length} problems were reported.\n`)
+    // Broken links are normal on a real site. Anything else means data is missing.
+    const lostData = errors.some((error) => error.stage !== 'crawl')
+    return pages === 0 || lostData ? 1 : 0
   } catch (error) {
     if (error instanceof UsageError) {
       stderr.write(`gumo: ${error.message}\nRun "gumo --help" for usage.\n`)

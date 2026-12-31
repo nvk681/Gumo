@@ -31,6 +31,7 @@ function loadGumo (t, files = {}) {
     if (isOurs) delete require.cache[file]
   }
   t.mock.method(console, 'log', () => {})
+  t.mock.method(console, 'error', () => {})
 
   return { Gumo: require('../../gumo.js'), elastic: elastic.store, neo4j: neo4j.store, cwd }
 }

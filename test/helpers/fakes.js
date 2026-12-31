@@ -9,17 +9,18 @@
 const { setTimeout: sleep } = require('node:timers/promises')
 
 function createFakeElastic () {
-  const store = { docs: new Map(), indices: new Set(), clients: [], failOn: () => null, delay: 0, closed: 0 }
+  const store = { docs: new Map(), indices: new Set(), clients: [], failOn: () => null, createError: null, connectError: null, delay: 0, closed: 0 }
 
   class Client {
     constructor (options) {
       store.clients.push(options)
       this.indices = {
         create: async ({ index }) => {
+          if (store.createError) throw store.createError
           if (index !== index.toLowerCase()) throw new Error('invalid_index_name_exception')
           if (store.indices.has(index)) {
             const error = new Error('resource_already_exists_exception')
-            error.meta = { body: { error: { type: 'resource_already_exists_exception' } } }
+            error.meta = { statusCode: 400, body: { error: { type: 'resource_already_exists_exception' } } }
             throw error
           }
           store.indices.add(index)
@@ -27,6 +28,8 @@ function createFakeElastic () {
         }
       }
     }
+
+    async ping () { if (store.connectError) throw store.connectError }
 
     async index ({ index, id, document }) {
       await sleep(store.delay)
@@ -43,7 +46,7 @@ function createFakeElastic () {
 }
 
 function createFakeNeo4j () {
-  const store = { nodes: [], edges: [], drivers: [], closed: 0, openSessions: 0, delay: () => 0, failOn: () => null }
+  const store = { nodes: [], edges: [], drivers: [], closed: 0, openSessions: 0, delay: () => 0, failOn: () => null, connectError: null }
 
   function addNode (props) {
     if (store.nodes.some((node) => node.link === props.link)) {
@@ -119,6 +122,7 @@ function createFakeNeo4j () {
             close: async () => { store.openSessions-- }
           }
         },
+        verifyConnectivity: async () => { if (store.connectError) throw store.connectError },
         close: async () => { store.closed++ }
       }
     }
