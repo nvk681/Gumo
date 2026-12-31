@@ -1,0 +1,92 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { execFile } = require('node:child_process')
+const { promisify } = require('node:util')
+const { main } = require('../libs/cli.js')
+const { version } = require('../package.json')
+
+// Runs the CLI with a stand-in Gumo that records what it was asked to do.
+async function run (argv, insert = async () => {}) {
+  const result = { out: '', err: '', configs: [], inserts: 0 }
+  class Gumo {
+    configure (config) { result.configs.push(config) }
+    insert () { result.inserts++; return insert() }
+  }
+  result.code = await main(argv, {
+    stdout: { write: (text) => { result.out += text } },
+    stderr: { write: (text) => { result.err += text } },
+    loadGumo: () => Gumo
+  })
+  return result
+}
+
+function configFile (t, content) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gumo-cli-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'gumo.json')
+  fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content))
+  return file
+}
+
+test('--url and --depth reach configure()', async () => {
+  const result = await run(['--url', 'https://example.com', '--depth', '2'])
+  assert.equal(result.code, 0)
+  assert.deepEqual(result.configs, [{ crawler: { url: 'https://example.com/', depth: 2 } }])
+  assert.equal(result.inserts, 1)
+})
+
+test('--config is used, and flags override it', async (t) => {
+  const file = configFile(t, { elastic: { index: 'pages' }, crawler: { url: 'https://a.test', depth: 5, Cookie: 'x=1' } })
+  const fromFile = await run(['--config', file])
+  assert.deepEqual(fromFile.configs[0], { elastic: { index: 'pages' }, crawler: { url: 'https://a.test/', depth: 5, Cookie: 'x=1' } })
+  const overridden = await run(['-c', file, '-u', 'https://b.test', '-d', '1'])
+  assert.deepEqual(overridden.configs[0].crawler, { url: 'https://b.test/', depth: 1, Cookie: 'x=1' })
+})
+
+test('--help and --version print and do not crawl', async () => {
+  const help = await run(['--help'])
+  assert.equal(help.code, 0)
+  assert.match(help.out, /--url.*[\s\S]*--depth[\s\S]*--config/)
+  const versionResult = await run(['--version'])
+  assert.equal(versionResult.out.trim(), version)
+  assert.equal(help.inserts + versionResult.inserts, 0)
+})
+
+test('wrong usage gives a clear message and exit code 2', async (t) => {
+  const cases = [
+    [[], /Missing --url/],
+    [['--url', 'example.com'], /Invalid url "example\.com"/],
+    [['--url', 'ftp://example.com'], /must start with http/],
+    [['--url', 'https://a.test', '--depth', '0'], /Invalid depth "0"/],
+    [['--url', 'https://a.test', '--depth', '1.5'], /Invalid depth/],
+    [['--url', 'https://a.test', '--depth', 'two'], /Invalid depth "two"/],
+    [['--url', 'https://a.test', '--nope'], /--nope/],
+    [['--config', 'does-not-exist.json'], /Cannot read config file/],
+    [['--config', configFile(t, '{ oops')], /not valid JSON/],
+    [['--config', configFile(t, [])], /must contain a JSON object/],
+    [['--config', configFile(t, { crawlr: {} })], /Unknown section "crawlr"/],
+    [['--config', configFile(t, { crawler: 'x' })], /"crawler".*must be an object/]
+  ]
+  for (const [argv, message] of cases) {
+    const result = await run(argv)
+    assert.equal(result.code, 2, argv.join(' '))
+    assert.match(result.err, message)
+    assert.equal(result.inserts, 0)
+  }
+})
+
+test('a failed crawl gives exit code 1', async () => {
+  const result = await run(['--url', 'https://a.test'], async () => { throw new Error('store is down') })
+  assert.equal(result.code, 1)
+  assert.match(result.err, /store is down/)
+})
+
+test('the published bin file runs', async () => {
+  const pkg = require('../package.json')
+  const bin = path.join(__dirname, '..', pkg.bin.gumo)
+  const { stdout } = await promisify(execFile)(process.execPath, [bin, '--help'])
+  assert.match(stdout, /^Usage: gumo/)
+})

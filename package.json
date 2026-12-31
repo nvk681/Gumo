@@ -3,6 +3,9 @@
     "version": "2.0.2",
     "description": "A web-crawler and scraper that extracts data from a family of nested dynamic webpages with added enhancements to assist in knowledge mining applications.",
     "main": "gumo.js",
+    "bin": {
+        "gumo": "bin/gumo.js"
+    },
     "scripts": {
         "test": "node --test \"test/*.test.js\"",
         "build": "npm install",
@@ -57,6 +60,7 @@
     },
     "files": [
         "gumo.js",
+        "bin",
         "crawler",
         "libs",
         "config.json",
