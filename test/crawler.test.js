@@ -299,3 +299,9 @@ test('robots.txt: is obeyed whatever its content type', async (t) => {
   await crawl({ url: site.url() })
   assert.deepEqual(site.paths(), ['/'])
 })
+
+test('a redirect to something that is not a web page fails with a clear message', async (t) => {
+  const site = await startSite(t, { '/': { status: 302, headers: { location: 'mailto:a@example.com' } } })
+  const { failures } = await crawl({ url: site.url() })
+  assert.match(failures[0].error.message, /Invalid redirect to mailto:/)
+})

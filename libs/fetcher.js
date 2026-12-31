@@ -55,8 +55,8 @@ function createFetcher (options) {
       visited.push(url)
       const location = response.headers.get('location')
       if (!REDIRECT_CODES.includes(response.status) || !location) return { response, body, url, visited }
-      if (!URL.canParse(location, url)) throw new Error(`Invalid redirect to ${location}`)
-      const next = new URL(location, url)
+      const next = URL.canParse(location, url) ? new URL(location, url) : null
+      if (!next || !/^https?:$/.test(next.protocol)) throw new Error(`Invalid redirect to ${location}`)
       next.hash = ''
       url = next.href
     }
