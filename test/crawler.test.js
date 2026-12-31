@@ -101,3 +101,67 @@ test('resolves links against <base href>', async (t) => {
   await crawl({ url: site.url() })
   assert.deepEqual(site.paths(), ['/', '/docs/intro'])
 })
+
+test('each request gets its own Referer, and the first has none', async (t) => {
+  const site = await startSite(t, {
+    '/': page('Home', ['/a', '/b']),
+    '/a': page('A', ['/a1']),
+    '/b': page('B', ['/b1']),
+    '/a1': page('A1'),
+    '/b1': page('B1')
+  })
+  // A slow rate leaves requests waiting in the queue, where they used to be overwritten.
+  await crawl({ url: site.url(), maxRequestsPerSecond: 30 })
+  assert.equal(site.hit('/').headers.referer, undefined)
+  assert.equal(site.hit('/a').headers.referer, site.url('/'))
+  assert.equal(site.hit('/b').headers.referer, site.url('/'))
+  assert.equal(site.hit('/a1').headers.referer, site.url('/a'))
+  assert.equal(site.hit('/b1').headers.referer, site.url('/b'))
+})
+
+test('custom headers such as Cookie are only sent to the start host', async (t) => {
+  const site = await startSite(t, { '/a': page('A'), '/away': page('Away') })
+  site.routes['/'] = page('Home', ['/a', site.otherHostUrl('/away')])
+  await crawl({ url: site.url(), headers: { Cookie: 'session=secret' } })
+  assert.equal(site.hit('/').headers.cookie, 'session=secret')
+  assert.equal(site.hit('/a').headers.cookie, 'session=secret')
+  assert.equal(site.hit('/away').headers.cookie, undefined)
+})
+
+test('finishes when a queued URL was already reached through a redirect', { timeout: 3000 }, async (t) => {
+  const site = await startSite(t, {
+    '/': page('Home', ['/old', '/new']),
+    '/old': { status: 302, headers: { location: '/new' } },
+    '/new': page('New')
+  })
+  const { pages } = await crawl({ url: site.url(), maxRequestsPerSecond: 20 })
+  assert.deepEqual(pages.map((p) => p.url), [site.url('/'), site.url('/new')])
+})
+
+test('skips links that are not valid URLs', async (t) => {
+  const site = await startSite(t, { '/': page('Home', ['http://', 'http://[bad', '/a']), '/a': page('A') })
+  const { pages } = await crawl({ url: site.url() })
+  assert.deepEqual(pages.map((p) => p.url), [site.url('/'), site.url('/a')])
+})
+
+test('two crawls at once keep their own settings', async (t) => {
+  const routes = { '/': page('Home', ['/a', '/b']), '/a': page('A'), '/b': page('B') }
+  const one = await startSite(t, routes)
+  const two = await startSite(t, routes)
+  await Promise.all([
+    crawl({ url: one.url(), blackList: ['/a'] }),
+    crawl({ url: two.url(), blackList: ['/b'] })
+  ])
+  assert.deepEqual(one.paths(), ['/', '/b'])
+  assert.deepEqual(two.paths(), ['/', '/a'])
+})
+
+test('reports a page once even when a redirect leads back to it', async (t) => {
+  const site = await startSite(t, {
+    '/': page('Home', ['/new', '/old']),
+    '/new': page('New'),
+    '/old': { status: 302, headers: { location: '/new' } }
+  })
+  const { pages } = await crawl({ url: site.url(), maxRequestsPerSecond: 30 })
+  assert.deepEqual(pages.map((p) => p.url), [site.url('/'), site.url('/new')])
+})
