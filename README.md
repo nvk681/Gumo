@@ -8,6 +8,8 @@
 
 A web-crawler (get it?) and scraper that extracts data from a family of nested dynamic webpages with added enhancements to assist in knowledge mining applications. Written in NodeJS.
 
+Gumo reads the HTML that the server sends. It does not run JavaScript, so pages that are built in the browser will look empty to it.
+
 ## Release history
 
 Gumo was first published on GitHub in April 2021.
@@ -20,6 +22,7 @@ It was first published on [npm](https://www.npmjs.com/package/gumo) on 21 April 
 | 1.0.7 | 2022-07-27 | Updated remaining references from Kumo to Gumo. |
 | 2.0.1 | 2026-02-18 | Modernization release requiring Node.js `>=24.0.0`, with updated Elasticsearch and Neo4j clients. |
 | 2.0.2 | 2026-11-24 | Corrected the author's surname spelling in package metadata and license. |
+| 3.0.0 | Unreleased | Command line, robots.txt support, gentler defaults, and fixes for the link graph and a cookie leak. |
 
 ## Table of Contents 📖
 
@@ -42,7 +45,9 @@ It was first published on [npm](https://www.npmjs.com/package/gumo) on 21 April 
 
 ## Features 🌟
 
-- Crawl hyperlinks present on the pages of any domain and its subdomains.
+- Crawl from the [command line](#usage-) or from code.
+- Follow and store the pages on the hostname you start from. Links to other hosts, including subdomains, are requested but not stored or followed further.
+- Respect robots.txt, limit the request rate, and retry temporary failures.
 - Scrape meta-tags and body text from every page.
 - Store entire sitemap in a GraphDB (currently supports Neo4J).
 - Store page content in ElasticSearch for easy full-text lookup.
@@ -50,22 +55,39 @@ It was first published on [npm](https://www.npmjs.com/package/gumo) on 21 April 
 
 ## Requirements 📋
 
-- **Node.js** ≥ 24.0.0 (LTS). Pinned in `package.json` (`engines`) and `.nvmrc` for [nvm](https://github.com/nvm-sh/nvm) users.
-- **Neo4j** 4.0+ when using the graph (constraint syntax requires it).
+- **Node.js** 24 or newer. Tested on 24 and 26, the current LTS.
+- **Elasticsearch** 9.
+- **Neo4j** 4.4 or newer.
+
+No databases yet? The repository has a `docker-compose.yml` that starts both for development: `docker compose up -d --wait`.
 
 ## Installation 🏗️
 
 [![NPM](https://nodei.co/npm/gumo.png?mini=true)](https://nodei.co/npm/gumo/)
 
-1. Use Node 24+ (e.g. `nvm use` if you have [nvm](https://github.com/nvm-sh/nvm) and the repo’s `.nvmrc`).
-2. Install dependencies (uses `package-lock.json` for reproducible installs):
-
-   ```bash
-   npm install
-   ```
-   Or in CI: `npm ci`.
+```bash
+npm install gumo
+```
 
 ## Usage 👨‍💻
+
+Only crawl sites you own or are allowed to crawl.
+
+From the command line:
+
+```bash
+npx gumo --url https://www.example.com --depth 2
+```
+
+| Option | Description |
+| --- | --- |
+| `-u`, `--url` | Page to start from |
+| `-d`, `--depth` | How many levels of links to follow, 1 to 999 (default: 3) |
+| `-c`, `--config` | JSON file with the same options as `configure()` below |
+| `-h`, `--help` | Show help |
+| `-v`, `--version` | Show the version |
+
+The exit code is 0 when everything was stored, 1 when nothing was crawled or something could not be stored, and 2 for wrong usage. Broken links are reported but do not change the exit code.
 
 From code:
 
@@ -85,7 +107,7 @@ cron.configure({
     },
     'elastic': { // replace with your details or remove if not required
         'url' : 'http://localhost:9200',
-        'index' : 'myIndex'
+        'index' : 'gumo' // must be lowercase
     },
     'crawler': {
         'url': 'https://www.example.com',
@@ -93,40 +115,53 @@ cron.configure({
 });
 
 // 4: start crawling
-cron.insert()
+cron.insert().then((summary) => {
+    console.log(summary)
+    // {
+    //   pages: 12, blockedByRobots: 1,
+    //   stored: { elasticsearch: 12, neo4j: 12 },
+    //   errors: [{ stage: 'crawl', url: 'https://www.example.com/old', message: 'HTTP 404' }]
+    // }
+})
 ```
+
+`insert()` resolves when both databases have finished writing. Problems during the crawl are listed in `errors` and do not reject the promise. If one database cannot be reached, the other one is still filled.
 
 **Note:** The config params passed to `cron.configure` above are the default values. See [Configuration](#configuration-️) for all options.
 
-When using Gumo as a dependency (e.g. `require('gumo')` with no `config.json` in your project), in-package defaults are used so the module loads; pass your Elasticsearch, Neo4j, and crawler settings via `configure()` before calling `insert()`.
+When using Gumo as a dependency (e.g. `require('gumo')` with no `config.json` in your project), in-package defaults are used; pass your Elasticsearch, Neo4j, and crawler settings via `configure()` before calling `insert()`.
 
 ### Development 🛠️
 
 | Script   | Description                          |
 | -------- | ------------------------------------ |
-| `npm run dev` | Run the crawler (`node index.js`).   |
+| `npm run dev -- <url>` | Crawl a site with the example in `index.js`. |
 | `npm run lint` | Run [ESLint](https://eslint.org/) on the project (see `eslint.config.js`). |
 | `npm test`    | Run the tests with Node's built-in runner. They use a local test site and in-memory stores, so no databases are needed. |
+| `npm run test:integration` | Run Gumo against real databases. Start them first with `docker compose up -d --wait`. |
 
-CI runs on [GitHub Actions](https://github.com/nvk681/Gumo/actions) (Node 24, lint + test) on push/PR to `main`/`master`.
+CI runs on [GitHub Actions](https://github.com/nvk681/Gumo/actions) with Node 24 and 26. See [CONTRIBUTING.md](CONTRIBUTING.md) to get started.
 
 ## Configuration ⚙️
 
-The behavior of the crawler can be customized by passing a custom configuration object to the `config()` method. The following are the attributes which can be configured:
+The behavior of the crawler can be customized by passing a custom configuration object to the `configure()` method. The following are the attributes which can be configured:
 
 | Attribute ( * - Mandatory )                    | Type          | Accepted Values  | Description                                                                                | Default Value           | Default Behavior                                                         |
 | :---------------------------- | :------------ | :--------------- | :----------------------------------------------------------------------------------------- | :---------------------- | :----------------------------------------------------------------------- |
 | * crawler.url                   | string        |                  | Base URL to start scanning from                                                            | "" (empty string)       | Module is disabled                                                       |                                                                          |
-| crawler.Cookie                | string        |                  | Cookie string to be sent with each request (useful for pages that require auth)            | "" (empty string)       | Cookies will not be attached to the requests                             |
+| crawler.Cookie                | string        |                  | Cookie string to be sent to the start host only (useful for pages that require auth)       | "" (empty string)       | Cookies will not be attached to the requests                             |
 | crawler.saveOutputAsHtml      | string        | "Yes"/"No"       | Whether or not to store scraped content as HTML files in the output/html/ directory        | "No"                    | Saving output as HTML files is disabled                                  |
 | crawler.saveOutputAsJson      | string        | "Yes"/"No"       | Whether or not to store scraped content as JSON files in the output/json/ directory        | "No"                    | Saving output as JSON files is disabled                                  |
-| crawler.maxRequestsPerSecond  | int           | range: 1 to 5000 | The maximum number of requests to be sent to the target in one second                      | 5000                    |                                                                          |
-| crawler.maxConcurrentRequests | int           | range: 1 to 5000 | The maximum number of concurrent connections to be created with the host at any given time | 5000                    |                                                                          |
+| crawler.maxRequestsPerSecond  | int           | range: 1 to 5000 | The maximum number of requests to be sent to the target in one second                      | 5                       |                                                                          |
+| crawler.maxConcurrentRequests | int           | range: 1 to 5000 | The maximum number of concurrent connections to be created with the host at any given time | 5                       |                                                                          |
+| crawler.timeout               | int           | milliseconds     | How long one request may take                                                              | 30000                   |                                                                          |
+| crawler.retries               | int           | 0 or more        | Extra attempts after a network error, a timeout, or status 408, 429, 500, 502, 503 or 504  | 2                       |                                                                          |
+| crawler.respectRobotsTxt      | boolean       | true/false       | Whether to skip pages that robots.txt disallows for `gumo` or `*`                          | true                    | Disallowed pages are skipped and counted in `blockedByRobots`            |
 | crawler.whiteList             | Array(string) |                  | If populated, only these URLs will be traversed                                            | [] (empty array)        | All URLs with the same hostname as the "url" attribute will be traversed |
 | crawler.blackList             | Array(string) |                  | If populated, these URLs will ignored                                                      | [] (empty array)        |                                                                          |
 | crawler.depth                 | int           | range: 1 to 999  | Depth up to which nested hyperlinks will be followed                                       | 3                       |                                                                          |
 | * elastic.url                   | string        |                  | URI of the ElasticSearch instance to connect to                                            | "http://localhost:9200" |                                                                          |
-| * elastic.index                 | string        |                  | The name of the ElasticSearch index to store results in                                    | "myIndex"               |                                                                          |
+| * elastic.index                 | string        |                  | The name of the ElasticSearch index to store results in                                    | "gumo"                  |                                                                          |
 | * neo4j.url                     | string        |                  | The URI of a running Neo4J instance (uses the Bolt driver to connect)                      | "neo4j://localhost"     |                                                                          |
 | * neo4j.user                    | string        |                  | Neo4J server username                                                                      | "neo4j"                 |                                                                          |
 | * neo4j.password                | string        |                  | Neo4J server password                                                                      | "gumo123"               |                                                                          |
@@ -155,8 +190,19 @@ The sitemap of all the traversed pages is stored in a convenient graph. The foll
 
 | Name       | Direction                | Condition         |
 | :--------- | :----------------------- | :---------------- |
-| links_to   | (a)-[r1:links_to]->(b)   | b.link = a.parent |
-| links_from | (b)-[r2:links_from]->(a) | b.link = a.parent |
+| links_to   | (a)-[r1:links_to]->(b)   | a.link = b.parent |
+| links_from | (b)-[r2:links_from]->(a) | a.link = b.parent |
+
+Each page is linked to the page where Gumo first found it, so the graph shows how the site was discovered, not every link on it.
+
+Gumo 2 created duplicate relationships when a site was crawled more than once. Gumo 3 does not add more, but it does not remove old ones. To remove them, back up your data and run:
+
+```cypher
+MATCH (a:Page)-[r:links_to|links_from]->(b:Page)
+WITH a, b, type(r) AS type, collect(r) AS links
+UNWIND links[1..] AS extra
+DELETE extra
+```
 
 ## Changelog
 
@@ -166,7 +212,7 @@ See [CHANGELOG.md](CHANGELOG.md) for upgrade notes and the [release history](#re
 
 - [ ] Add automated cross-store integrity checks for Elasticsearch and Neo4j.
 
-- [ ] Make it executable from CLI
+- [x] Make it executable from CLI
 - [x] Enable to send config parameters while invoking the gumo
-- [x] CI (GitHub Actions, Node 24, lint + test)
-- [ ] Write more tests
+- [x] CI (GitHub Actions, lint + test)
+- [x] Write more tests

@@ -1,33 +1,17 @@
 # Publish checklist
 
-**Current version:** 2.0.1 (ready to publish)
+Pushing a tag that starts with `v` publishes to npm. A published version cannot be replaced, so check first.
 
-## Steps run ✅
+1. `npm run lint` and `npm test` pass on `main`, and GitHub Actions is green, including the integration job.
+2. `npm pack --dry-run` lists only the files users need.
+3. The version is set in `package.json` and `package-lock.json`: `npm version <version> --no-git-tag-version`.
+4. `CHANGELOG.md` and the README release table have today's date for this version.
+5. Commit, push `main`, and wait for GitHub Actions again.
+6. Tag and push only that tag. Never use `git push --tags`, because old local tags would publish too.
 
-1. **Lint & test** — `npm run lint` and `npm test` (passed).
-2. **Dry-run pack** — `npm pack --dry-run` (tarball: gumo.js, crawler/, libs/, config.json, CHANGELOG.md, package.json, README.md, LICENSE).
-3. **Version** — Bumped to **2.0.1** (`npm version patch --no-git-tag-version`). CHANGELOG.md updated.
-
-## What you need to do
-
-4. **Log in to npm** (once per machine):
    ```bash
-   npm login
-   ```
-   Use your npmjs.com username, password, and (if enabled) OTP.
-
-5. **Publish**:
-   ```bash
-   npm publish
+   git tag v<version>
+   git push origin v<version>
    ```
 
-6. **Git tag** (optional, after publish):
-   ```bash
-   git add package.json CHANGELOG.md
-   git commit -m "chore: release 2.0.1"
-   git tag v2.0.1
-   git push origin main
-   git push origin v2.0.1
-   ```
-
-**Note:** Use Node 24 (e.g. `nvm use`) when you run the app locally. Breaking changes in 2.0.0: Node >= 24, `@elastic/elasticsearch`, Neo4j driver 5. See `CHANGELOG.md`.
+7. Check the result: `npm view gumo version` and `npx gumo@latest --version`.
