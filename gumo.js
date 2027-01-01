@@ -2,7 +2,7 @@ const fs = require('fs')
 const path = require('path')
 const { createHash } = require('crypto')
 const sanitize = require('sanitize-filename')
-const { loadConfig, applyParams } = require('./libs/config.js')
+const { loadConfig, applyParams, checkConfig } = require('./libs/config.js')
 const { parseHtml } = require('./libs/html.js')
 const createElasticStore = require('./libs/elasticHandler.js')
 const createGraphStore = require('./libs/graphHandler.js')
@@ -12,10 +12,12 @@ function md5 (text) {
   return createHash('md5').update(text).digest('hex')
 }
 
+const NOT_HTML = { title: '', text: '' }
+
 // Turns a crawled page into the record that is saved in both stores.
 function readPage (page) {
-  // A custom crawler may not provide page.html
-  const html = page.html || parseHtml(page.content)
+  // null means a file that is not HTML. A custom crawler may not provide page.html at all.
+  const html = page.html === null ? NOT_HTML : page.html || parseHtml(page.content)
   return {
     title: html.title,
     link: page.url,
@@ -26,10 +28,19 @@ function readPage (page) {
   }
 }
 
-async function writeFile (type, title, content) {
+/*
+ * The id makes the name unique, because many pages can share a title or have none.
+ * Long titles are cut, because most systems allow 255 bytes and one character can take 4.
+ */
+function fileName ({ title, hash }, type) {
+  const start = [...sanitize(title)].slice(0, 50).join('').trim()
+  return `${start ? `${start}-` : ''}${hash}.${type}`
+}
+
+async function writeFile (type, record, content) {
   const folder = path.join('output', type)
   await fs.promises.mkdir(folder, { recursive: true })
-  await fs.promises.writeFile(path.join(folder, `${sanitize(title)}.${type}`), content)
+  await fs.promises.writeFile(path.join(folder, fileName(record, type)), content)
 }
 
 function gumo () {
@@ -51,14 +62,10 @@ gumo.prototype.insert = function () {
   if (!this._isConfigured) {
     throw new Error('Gumo is not configured to execute the insert command.')
   }
-  if (typeof this._config.url !== 'string' || this._config.url.length === 0) {
-    throw new Error('crawler.url cannot be empty.')
-  }
-  if (!URL.canParse(this._config.url)) {
-    throw new Error(`crawler.url is not a valid URL: ${this._config.url}`)
-  }
   // A copy, so calling configure() during a crawl does not change it halfway.
-  return run(structuredClone(this._config))
+  const config = structuredClone(this._config)
+  checkConfig(config)
+  return run(config)
 }
 
 async function run (config) {
@@ -103,7 +110,8 @@ async function connect (stores, report) {
 async function crawl (config, stores, summary, report) {
   const Crawler = require(config.crawler)
   const startHost = new URL(config.url).hostname
-  const isStartHost = (url) => new URL(url).hostname === startHost
+  const hosts = new Set([startHost])
+  const isOurHost = (url) => hosts.has(new URL(url).hostname)
   const writes = new Set()
 
   function track (promise, stage, url) {
@@ -111,15 +119,27 @@ async function crawl (config, stores, summary, report) {
     writes.add(write)
   }
 
+  // Many sites redirect example.com to www.example.com or back. That is still the same site.
+  function checkStartRedirect (url) {
+    const { hostname } = new URL(url)
+    if (hosts.has(hostname)) return
+    if (hostname === `www.${startHost}` || startHost === `www.${hostname}`) {
+      hosts.add(hostname)
+    } else {
+      report('crawl', config.url, new Error(`Redirects to another site. To crawl that one, start from ${url}`))
+    }
+  }
+
   function savePage (page) {
-    if (!isStartHost(page.url)) return
+    if (page.referer === '') checkStartRedirect(page.url)
+    if (!isOurHost(page.url)) return
     const record = readPage(page)
     summary.pages++
-    if (config.saveOutputAsHtml === 'Yes') {
-      track(writeFile('html', record.title, page.url + page.content), 'file', page.url)
+    if (config.saveOutputAsHtml === 'Yes' && page.html !== null) {
+      track(writeFile('html', record, page.url + page.content), 'file', page.url)
     }
     if (config.saveOutputAsJson === 'Yes') {
-      track(writeFile('json', record.title, JSON.stringify(record)), 'file', page.url)
+      track(writeFile('json', record, JSON.stringify(record)), 'file', page.url)
     }
     const parentHash = record.parent ? md5(record.parent) : null
     for (const store of stores) {
@@ -129,7 +149,7 @@ async function crawl (config, stores, summary, report) {
 
   await new Promise((resolve) => {
     new Crawler()
-      .configure({ ...config, shouldCrawlLinksFrom: isStartHost })
+      .configure({ ...config, shouldCrawlLinksFrom: isOurHost, shouldFollowLink: isOurHost })
       .crawl(
         config,
         (page) => {

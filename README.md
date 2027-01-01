@@ -23,6 +23,7 @@ It was first published on [npm](https://www.npmjs.com/package/gumo) on 21 April 
 | 2.0.1 | 2026-02-18 | Modernization release requiring Node.js `>=24.0.0`, with updated Elasticsearch and Neo4j clients. |
 | 2.0.2 | 2026-11-24 | Corrected the author's surname spelling in package metadata and license. |
 | 3.0.0 | 2026-12-31 | Command line, robots.txt support, gentler defaults, and fixes for the link graph and a cookie leak. |
+| 3.1.0 | 2026-12-31 | Elasticsearch login, custom User-Agent, `Crawl-delay`, other character sets, and no more overwritten files. |
 
 ## Table of Contents 📖
 
@@ -46,9 +47,9 @@ It was first published on [npm](https://www.npmjs.com/package/gumo) on 21 April 
 ## Features 🌟
 
 - Crawl from the [command line](#usage-) or from code.
-- Follow and store the pages on the hostname you start from. Links to other hosts, including subdomains, are requested but not stored or followed further.
-- Respect robots.txt, limit the request rate, and retry temporary failures.
-- Scrape meta-tags and body text from every page.
+- Follow and store the pages on the hostname you start from. Links to other hosts, including subdomains, are not requested. If the start URL redirects between `example.com` and `www.example.com`, both count as the same site.
+- Respect robots.txt including `Crawl-delay`, limit the request rate, and retry temporary failures.
+- Scrape meta-tags and body text from every HTML page, in any character set that browsers support. Other files, such as PDFs, are stored with their URL only.
 - Store entire sitemap in a GraphDB (currently supports Neo4J).
 - Store page content in ElasticSearch for easy full-text lookup.
 - Use the same page URL hash as the Elasticsearch document ID and the Neo4j page node’s `pid`.
@@ -149,19 +150,23 @@ The behavior of the crawler can be customized by passing a custom configuration 
 | Attribute ( * - Mandatory )                    | Type          | Accepted Values  | Description                                                                                | Default Value           | Default Behavior                                                         |
 | :---------------------------- | :------------ | :--------------- | :----------------------------------------------------------------------------------------- | :---------------------- | :----------------------------------------------------------------------- |
 | * crawler.url                   | string        |                  | Base URL to start scanning from                                                            | "" (empty string)       | Module is disabled                                                       |                                                                          |
+| crawler.userAgent             | string        |                  | Name sent with every request. The part before the first `/` is matched in robots.txt       | "" (empty string)       | `gumo/<version> (+https://github.com/nvk681/Gumo)` is sent               |
 | crawler.Cookie                | string        |                  | Cookie string to be sent to the start host only (useful for pages that require auth)       | "" (empty string)       | Cookies will not be attached to the requests                             |
-| crawler.saveOutputAsHtml      | string        | "Yes"/"No"       | Whether or not to store scraped content as HTML files in the output/html/ directory        | "No"                    | Saving output as HTML files is disabled                                  |
-| crawler.saveOutputAsJson      | string        | "Yes"/"No"       | Whether or not to store scraped content as JSON files in the output/json/ directory        | "No"                    | Saving output as JSON files is disabled                                  |
-| crawler.maxRequestsPerSecond  | int           | range: 1 to 5000 | The maximum number of requests to be sent to the target in one second                      | 5                       |                                                                          |
-| crawler.maxConcurrentRequests | int           | range: 1 to 5000 | The maximum number of concurrent connections to be created with the host at any given time | 5                       |                                                                          |
+| crawler.saveOutputAsHtml      | string        | "Yes"/"No"       | Whether or not to store scraped content as HTML files in the output/html/ directory, named `<title>-<hash>.html`        | "No"                    | Saving output as HTML files is disabled                                  |
+| crawler.saveOutputAsJson      | string        | "Yes"/"No"       | Whether or not to store scraped content as JSON files in the output/json/ directory, named `<title>-<hash>.json`        | "No"                    | Saving output as JSON files is disabled                                  |
+| crawler.maxRequestsPerSecond  | int           | above 0 | The maximum number of requests to be sent to the target in one second                      | 5                       |                                                                          |
+| crawler.maxConcurrentRequests | int           | above 0 | The maximum number of concurrent connections to be created with the host at any given time | 5                       |                                                                          |
 | crawler.timeout               | int           | milliseconds     | How long one request may take                                                              | 30000                   |                                                                          |
 | crawler.retries               | int           | 0 or more        | Extra attempts after a network error, a timeout, or status 408, 429, 500, 502, 503 or 504  | 2                       |                                                                          |
-| crawler.respectRobotsTxt      | boolean       | true/false       | Whether to skip pages that robots.txt disallows for `gumo` or `*`                          | true                    | Disallowed pages are skipped and counted in `blockedByRobots`            |
+| crawler.respectRobotsTxt      | boolean       | true/false       | Whether to skip pages that robots.txt disallows, and wait as long as its `Crawl-delay` asks (at most 30 seconds)                          | true                    | Disallowed pages are skipped and counted in `blockedByRobots`            |
 | crawler.whiteList             | Array(string) |                  | If populated, only these URLs will be traversed                                            | [] (empty array)        | All URLs with the same hostname as the "url" attribute will be traversed |
 | crawler.blackList             | Array(string) |                  | If populated, these URLs will ignored                                                      | [] (empty array)        |                                                                          |
 | crawler.depth                 | int           | range: 1 to 999  | Depth up to which nested hyperlinks will be followed                                       | 3                       |                                                                          |
 | * elastic.url                   | string        |                  | URI of the ElasticSearch instance to connect to                                            | "http://localhost:9200" |                                                                          |
 | * elastic.index                 | string        |                  | The name of the ElasticSearch index to store results in                                    | "gumo"                  |                                                                          |
+| elastic.apiKey                | string        |                  | API key for an ElasticSearch server with security turned on. Wins over user and password   | "" (empty string)       | No login is sent                                                         |
+| elastic.user                  | string        |                  | ElasticSearch username                                                                     | "" (empty string)       | No login is sent                                                         |
+| elastic.password              | string        |                  | ElasticSearch password                                                                     | "" (empty string)       |                                                                          |
 | * neo4j.url                     | string        |                  | The URI of a running Neo4J instance (uses the Bolt driver to connect)                      | "neo4j://localhost"     |                                                                          |
 | * neo4j.user                    | string        |                  | Neo4J server username                                                                      | "neo4j"                 |                                                                          |
 | * neo4j.password                | string        |                  | Neo4J server password                                                                      | "gumo123"               |                                                                          |
@@ -169,6 +174,22 @@ The behavior of the crawler can be customized by passing a custom configuration 
 ## ElasticSearch ⚡
 
 Page content is stored with the URL and a hash. The index is set via the `elastic.index` config (or `config.json`). If the index does not exist, it is created. Gumo uses the official `@elastic/elasticsearch` client; each page is indexed with **id** = hash and **document** = the page object (no separate type field).
+
+### Logging in
+
+Elasticsearch has security turned on by default. Pass an API key, or a user name and password. Keep them out of your code:
+
+```js
+cron.configure({
+    'elastic': {
+        'url': 'https://localhost:9200',
+        'apiKey': process.env.ELASTIC_API_KEY
+    },
+    'crawler': { 'url': 'https://www.example.com' }
+})
+```
+
+A new Elasticsearch server uses its own certificate, which Node.js does not trust yet. Point Node.js to it: `NODE_EXTRA_CA_CERTS=/path/to/http_ca.crt node app.js`.
 
 ## GraphDB ☋
 

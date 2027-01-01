@@ -363,3 +363,54 @@ test('a redirect to something that is not a web page fails with a clear message'
   const { failures } = await crawl({ url: site.url() })
   assert.match(failures[0].error.message, /Invalid redirect to mailto:/)
 })
+
+test('robots.txt: Crawl-delay spaces out requests, also for retries', { timeout: 5000 }, async (t) => {
+  const site = await startSite(t, {
+    '/robots.txt': robots('User-agent: *\nCrawl-delay: 0.3'),
+    '/': page('Home', ['/a', '/b']),
+    '/a': { status: 503 },
+    '/b': page('B')
+  })
+  await crawl({ url: site.url(), retries: 1, retryDelay: 1 })
+  const times = site.hits.filter((hit) => hit.path !== '/robots.txt').map((hit) => hit.at)
+  assert.equal(times.length, 4)
+  for (let i = 1; i < times.length; i++) {
+    const gap = times[i] - times[i - 1]
+    assert.ok(gap >= 270, `only ${gap} ms between requests ${i} and ${i + 1}`)
+  }
+})
+
+test('robots.txt: Crawl-delay is ignored when robots.txt is turned off', { timeout: 3000 }, async (t) => {
+  const site = await startSite(t, {
+    '/robots.txt': robots('User-agent: *\nCrawl-delay: 20'),
+    '/': page('Home', ['/a']),
+    '/a': page('A')
+  })
+  const { pages } = await crawl({ url: site.url(), respectRobotsTxt: false })
+  assert.equal(pages.length, 2)
+})
+
+test('gives up on a page that never stops sending, without retrying', { timeout: 10000 }, async (t) => {
+  const site = await startSite(t, {
+    '/': (req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      const chunk = Buffer.alloc(1024 * 1024, 'a')
+      const send = () => { while (!res.destroyed && res.write(chunk)); }
+      res.on('drain', send)
+      send()
+    }
+  })
+  const { pages, failures } = await crawl({ url: site.url(), retries: 2, retryDelay: 1 })
+  assert.equal(pages.length, 0)
+  assert.match(failures[0].error.message, /larger than 16 MB/)
+  assert.deepEqual(site.paths(), ['/'])
+})
+
+test('reads XHTML pages and follows their links', async (t) => {
+  const site = await startSite(t, {
+    '/': { headers: { 'content-type': 'application/xhtml+xml' }, body: page('Home', ['/a']) },
+    '/a': page('A')
+  })
+  const { pages } = await crawl({ url: site.url() })
+  assert.deepEqual(pages.map((p) => p.html.title), ['Home', 'A'])
+})

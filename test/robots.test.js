@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const { parseRobots } = require('../libs/robots.js')
 
 function allowed (text, path) {
-  return parseRobots(text, 'gumo')(path)
+  return parseRobots(text, 'gumo').isAllowed(path)
 }
 
 test('allows everything when there are no rules', () => {
@@ -43,4 +43,20 @@ test('a hostile rule cannot slow matching down', () => {
   const start = Date.now()
   allowed(`User-agent: *\nDisallow: /${'*a'.repeat(5000)}b$`, `/${'a'.repeat(5000)}`)
   assert.ok(Date.now() - start < 500)
+})
+
+test('reads Crawl-delay for the right agent, in milliseconds', () => {
+  const delay = (text) => parseRobots(text, 'gumo').crawlDelay
+  assert.equal(delay('User-agent: *\nDisallow: /a'), 0)
+  assert.equal(delay('User-agent: *\nCrawl-delay: 2'), 2000)
+  assert.equal(delay('User-agent: *\nCrawl-delay: 0.5 # half a second'), 500)
+  assert.equal(delay('User-agent: *\nCrawl-delay: 9\n\nUser-agent: gumo\nCrawl-delay: 1'), 1000)
+  assert.equal(delay('User-agent: *\nCrawl-delay: 9\n\nUser-agent: gumo\nDisallow: /a'), 0)
+  assert.equal(delay('Crawl-delay: 9\nUser-agent: *\nDisallow:'), 0)
+})
+
+test('ignores an invalid Crawl-delay and limits an extreme one', () => {
+  const delay = (value) => parseRobots(`User-agent: *\nCrawl-delay: ${value}`, 'gumo').crawlDelay
+  for (const value of ['', 'soon', '-5', 'NaN', 'Infinity', '1e9']) assert.equal(delay(value), 0, value)
+  assert.equal(delay('86400'), 30000)
 })

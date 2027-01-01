@@ -1,10 +1,38 @@
 # Changelog
 
-## [Unreleased]
+## [3.1.0] - 2026-12-31
+
+### Added
+
+- Log in to Elasticsearch with `elastic.apiKey`, or `elastic.user` and `elastic.password` ([#8]). A refused login gives a clear message.
+- `crawler.userAgent` sets the name sent to sites and matched in robots.txt ([#7]).
+- `Crawl-delay` in robots.txt is respected, up to 30 seconds ([#9]).
+- XHTML pages are read like HTML pages.
+
+### Changed
+
+- **Saved files have new names:** `<title>-<hash>.html` and `.json`, where the hash is the page id used in both databases ([#5]).
+- **Links to other sites are no longer requested.** Gumo downloaded those pages and then threw them away. Broken links to other sites are therefore no longer listed in `errors`.
+- `insert()` throws an error for settings that make no sense, such as `maxRequestsPerSecond: -1`, which used to turn the rate limit off.
+- Pages larger than 16 MB are reported as an error instead of filling the memory.
 
 ### Fixed
 
-- Decodes HTML using the `Content-Type` charset, falling back to UTF-8 when it is missing or unknown.
+- Pages with the same title overwrote each other's saved files, and a very long title could not be saved at all ([#5]).
+- Pages that are not UTF-8 were stored garbled. The charset now comes from the byte order mark, the `Content-Type` header or the page's `<meta>` tag, like in browsers ([#6], started by [@mydraa] in [#10]).
+- Words in neighbouring elements were joined, so `<li>One</li><li>Two</li>` was stored as `OneTwo` and could not be searched.
+- A start URL such as `https://example.com` was crawled and stored twice, with and without the last `/`. The copy without it stays in your databases until you delete it.
+- Nothing was stored when the start URL redirected between `example.com` and `www.example.com`. A redirect to another site is now reported.
+- PDFs and other files were stored with a placeholder as their text.
+
+[3.1.0]: https://github.com/nvk681/Gumo/compare/v3.0.0...v3.1.0
+[#5]: https://github.com/nvk681/Gumo/issues/5
+[#6]: https://github.com/nvk681/Gumo/issues/6
+[#7]: https://github.com/nvk681/Gumo/issues/7
+[#8]: https://github.com/nvk681/Gumo/issues/8
+[#9]: https://github.com/nvk681/Gumo/issues/9
+[#10]: https://github.com/nvk681/Gumo/pull/10
+[@mydraa]: https://github.com/mydraa
 
 ## [3.0.0] - 2026-12-31
 

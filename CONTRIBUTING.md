@@ -39,6 +39,7 @@ Only crawl sites you own or are allowed to crawl.
 | `crawler/crawler.js` | Queue, rate limit and link following. Contains third-party code, so keep its license header. |
 | `libs/fetcher.js` | Requests, timeouts, retries, redirects |
 | `libs/robots.js` | robots.txt rules |
+| `libs/charset.js` | Turns the bytes of a page into text |
 | `libs/html.js` | Reads title, text and links from a page |
 | `libs/elasticHandler.js`, `libs/graphHandler.js` | Save pages to Elasticsearch and Neo4j |
 | `libs/config.js` | Defaults and `config.json` |

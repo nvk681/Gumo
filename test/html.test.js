@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { parseHtml } = require('../libs/html.js')
+const { isHtml, parseHtml } = require('../libs/html.js')
 
 test('reads title, meta tags, text, links and base', () => {
   const html = `<html><head><title>My &amp; page</title><base href="/docs/">
@@ -10,7 +10,7 @@ test('reads title, meta tags, text, links and base', () => {
     title: 'My & page',
     description: 'About',
     keywords: 'a,b',
-    text: 'Hello world ©123',
+    text: 'Hello world © 123',
     links: ['one', 'two', 'three'],
     base: '/docs/'
   })
@@ -33,4 +33,16 @@ test('survives broken and deeply nested pages', () => {
   assert.equal(parseHtml('').title, '')
   assert.equal(parseHtml('<p>unclosed <b>tags').text, 'unclosed tags')
   assert.equal(parseHtml('<b>'.repeat(50000) + 'deep').text, 'deep')
+})
+
+test('keeps words of separate elements apart, but not parts of one word', () => {
+  const text = (html) => parseHtml(html).text
+  assert.equal(text('<ul><li>One</li><li>Two</li></ul>'), 'One Two')
+  assert.equal(text('<table><tr><td>a</td><td>b</td></tr></table>c<br>d'), 'a b c d')
+  assert.equal(text('un<b>believ</b>able'), 'unbelievable')
+})
+
+test('recognizes web pages by their content type', () => {
+  for (const type of ['text/html', 'Text/HTML; charset=utf-8', 'application/xhtml+xml']) assert.equal(isHtml(type), true, type)
+  for (const type of ['text/plain', 'text/htmlx', 'application/pdf', '', null, undefined]) assert.equal(isHtml(type), false, String(type))
 })

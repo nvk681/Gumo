@@ -3,6 +3,7 @@
 
     "crawler": "./crawler/crawler.js",
 
+    "userAgent": "",
     "headers": {
         "Cookie": ""
     },
@@ -22,6 +23,11 @@
 
     "depth": 3,
     "elastic": "http://localhost:9200",
+    "elasticAuth": {
+        "apiKey": "",
+        "user": "",
+        "password": ""
+    },
     "neo4j": {
         "url": "neo4j://localhost",
         "auth": {

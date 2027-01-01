@@ -127,7 +127,7 @@ test('does not follow links on another site that mentions the start url', limit,
   site.routes[lookalike] = page('Other', ['/deep'])
   const { Gumo } = loadGumo(t)
   await crawlOnce(new Gumo(), site)
-  assert.deepEqual(site.paths(), ['/', lookalike])
+  assert.deepEqual(site.paths(), ['/'])
 })
 
 test('follows links on the whole host when starting from a sub-path', limit, async (t) => {
@@ -145,8 +145,13 @@ test('saves HTML and JSON files, creating the folders', limit, async (t) => {
   const site = await startSite(t, { '/': page('Home') })
   const { Gumo, cwd } = loadGumo(t)
   await crawlOnce(new Gumo(), site, { saveOutputAsHtml: 'Yes', saveOutputAsJson: 'Yes' })
-  assert.match(fs.readFileSync(path.join(cwd, 'output/html/Home.html'), 'utf8'), /<title>Home/)
-  assert.equal(JSON.parse(fs.readFileSync(path.join(cwd, 'output/json/Home.json'), 'utf8')).link, site.url())
+  const [html] = fs.readdirSync(path.join(cwd, 'output/html'))
+  const [json] = fs.readdirSync(path.join(cwd, 'output/json'))
+  assert.match(html, /^Home-[0-9a-f]{32}\.html$/)
+  assert.match(fs.readFileSync(path.join(cwd, 'output/html', html), 'utf8'), /<title>Home/)
+  const record = JSON.parse(fs.readFileSync(path.join(cwd, 'output/json', json), 'utf8'))
+  assert.equal(record.link, site.url())
+  assert.equal(json, `Home-${record.hash}.json`)
 })
 
 test('a failed file write is reported and does not crash', limit, async (t) => {
@@ -305,4 +310,120 @@ test('page ids stay the same as in earlier versions', limit, async (t) => {
     : new Response(page('Home'), { headers: { 'content-type': 'text/html' } }))
   await crawlOnce(new Gumo(), { url: () => 'https://example.com/' })
   assert.deepEqual([...elastic.docs.keys()], ['182ccedb33a9e03fbf1079b209da1a31'])
+})
+
+test('pages with the same title, no title or a very long title each get their own file', limit, async (t) => {
+  const long = '蜘'.repeat(400)
+  const site = await startSite(t, {
+    '/': page('Home', ['/a', '/b', '/c', '/d']),
+    '/a': page('Home'),
+    '/b': page(''),
+    '/c': page(''),
+    '/d': page(long)
+  })
+  const { Gumo, cwd } = loadGumo(t)
+  const summary = await crawlOnce(new Gumo(), site, { saveOutputAsHtml: 'Yes', saveOutputAsJson: 'Yes' })
+  assert.deepEqual(summary.errors, [])
+  for (const type of ['html', 'json']) {
+    const files = fs.readdirSync(path.join(cwd, 'output', type))
+    assert.equal(files.length, 5)
+    assert.equal(files.filter((name) => name.startsWith('Home-')).length, 2)
+    assert.equal(files.filter((name) => /^[0-9a-f]{32}\./.test(name)).length, 2)
+  }
+})
+
+test('crawler.userAgent is sent with every request and used for robots.txt', limit, async (t) => {
+  const site = await startSite(t, {
+    '/robots.txt': { headers: { 'content-type': 'text/plain' }, body: 'User-agent: gumo\nDisallow: /\n\nUser-agent: my-bot\nDisallow: /no' },
+    '/': page('Home', ['/a', '/no']),
+    '/a': page('A')
+  })
+  const { Gumo } = loadGumo(t)
+  const summary = await crawlOnce(new Gumo(), site, { userAgent: 'my-bot/1.0' })
+  assert.equal(summary.pages, 2)
+  assert.equal(summary.blockedByRobots, 1)
+  assert.deepEqual(site.hits.map((hit) => hit.headers['user-agent']), ['my-bot/1.0', 'my-bot/1.0', 'my-bot/1.0'])
+})
+
+test('passes Elasticsearch logins to the client, and nothing when there is none', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const { Gumo, elastic } = loadGumo(t)
+  for (const login of [{}, { apiKey: 'key' }, { user: 'u', password: 'p' }, { apiKey: 'key', user: 'u', password: 'p' }]) {
+    const gumo = new Gumo()
+    gumo.configure({ elastic: login })
+    await crawlOnce(gumo, site)
+  }
+  assert.deepEqual(elastic.clients.map((options) => options.auth),
+    [undefined, { apiKey: 'key' }, { username: 'u', password: 'p' }, { apiKey: 'key' }])
+  assert.equal('auth' in elastic.clients[0], false)
+})
+
+test('a start URL without a slash at the end is the same page as the one with it', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home', ['/']) })
+  const { Gumo, elastic } = loadGumo(t)
+  await crawlOnce(new Gumo(), site, { url: `${site.url('')}#top` })
+  assert.deepEqual([...elastic.docs.values()].map((doc) => doc.link), [site.url('/')])
+  assert.deepEqual(site.paths(), ['/'])
+})
+
+test('does not request pages on other sites', limit, async (t) => {
+  const site = await startSite(t, { '/away': page('Away') })
+  site.routes['/'] = page('Home', [site.otherHostUrl('/away'), site.otherHostUrl('/broken')])
+  const { Gumo } = loadGumo(t)
+  const summary = await crawlOnce(new Gumo(), site)
+  assert.deepEqual(site.paths(), ['/'])
+  assert.deepEqual(summary.errors, [])
+})
+
+for (const [from, to] of [['example.com', 'www.example.com'], ['www.example.com', 'example.com']]) {
+  test(`follows a start URL that redirects from ${from} to ${to}`, limit, async (t) => {
+    const pages = { [`https://${to}/`]: page('Home', ['/a']), [`https://${to}/a`]: page('A') }
+    const { Gumo, elastic } = loadGumo(t)
+    const seen = []
+    t.mock.method(globalThis, 'fetch', async (url, { headers }) => {
+      seen.push([url, headers.Cookie])
+      if (url === `https://${from}/`) return new Response(null, { status: 301, headers: { location: `https://${to}/` } })
+      return new Response(pages[url] ?? '', { status: pages[url] ? 200 : 404, headers: { 'content-type': 'text/html' } })
+    })
+    const summary = await crawlOnce(new Gumo(), { url: () => `https://${from}` }, { Cookie: 'a=1' })
+    assert.deepEqual(summary.errors, [])
+    assert.deepEqual([...elastic.docs.values()].map((doc) => doc.link), [`https://${to}/`, `https://${to}/a`])
+    // The cookie was given for one host, so it stays there.
+    assert.deepEqual(seen.filter(([, cookie]) => cookie).map(([url]) => url), [`https://${from}/`])
+  })
+}
+
+test('says so when the start URL redirects to another site', limit, async (t) => {
+  const site = await startSite(t, { '/x': page('Away') })
+  site.routes['/'] = { status: 301, headers: { location: site.otherHostUrl('/x') } }
+  const { Gumo } = loadGumo(t)
+  const summary = await crawlOnce(new Gumo(), site)
+  assert.equal(summary.pages, 0)
+  assert.match(summary.errors[0].message, /Redirects to another site.*localhost/)
+})
+
+test('files that are not HTML are stored without text, and not saved as HTML', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home', ['/f.pdf']), '/f.pdf': { headers: { 'content-type': 'application/pdf' }, body: '%PDF' } })
+  const { Gumo, elastic, cwd } = loadGumo(t)
+  const summary = await crawlOnce(new Gumo(), site, { saveOutputAsHtml: 'Yes' })
+  assert.deepEqual(summary.stored, { elasticsearch: 2, neo4j: 2 })
+  const file = [...elastic.docs.values()].find((doc) => doc.link === site.url('/f.pdf'))
+  assert.equal(file.dump, '')
+  assert.equal(fs.readdirSync(path.join(cwd, 'output/html')).length, 1)
+})
+
+test('settings that make no sense are refused before anything is requested', (t) => {
+  const { Gumo } = loadGumo(t)
+  const insert = (crawler) => () => {
+    const gumo = new Gumo()
+    gumo.configure({ crawler: { url: 'https://example.com', ...crawler } })
+    gumo.insert()
+  }
+  assert.throws(insert({ url: 'localhost:3000' }), /must start with http/)
+  assert.throws(insert({ url: 'ftp://example.com' }), /must start with http/)
+  for (const key of ['maxRequestsPerSecond', 'maxConcurrentRequests', 'timeout', 'depth', 'retries']) {
+    assert.throws(insert({ [key]: -1 }), new RegExp(`crawler.${key} must be a number`))
+    assert.throws(insert({ [key]: 'fast' }), new RegExp(`crawler.${key} must be a number`))
+  }
+  assert.throws(insert({ timeout: 0 }), /crawler.timeout must be a number above 0/)
 })
