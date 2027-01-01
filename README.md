@@ -23,7 +23,7 @@ It was first published on [npm](https://www.npmjs.com/package/gumo) on 21 April 
 | 2.0.1 | 2026-02-18 | Modernization release requiring Node.js `>=24.0.0`, with updated Elasticsearch and Neo4j clients. |
 | 2.0.2 | 2026-11-24 | Corrected the author's surname spelling in package metadata and license. |
 | 3.0.0 | 2026-12-31 | Command line, robots.txt support, gentler defaults, and fixes for the link graph and a cookie leak. |
-| 3.1.0 | not published yet | Elasticsearch login, custom User-Agent, `Crawl-delay`, other character sets, and no more overwritten files. |
+| 3.1.0 | not published yet | Elasticsearch login, custom User-Agent, `Crawl-delay`, other character sets, no more overwritten files, and security settings. |
 
 ## Table of Contents 📖
 
@@ -37,6 +37,7 @@ It was first published on [npm](https://www.npmjs.com/package/gumo) on 21 April 
   - [Usage 👨‍💻](#usage-)
   - [Development 🛠️](#development-)
   - [Configuration ⚙️](#configuration-️)
+  - [Security 🔒](#security-)
   - [ElasticSearch ⚡](#elasticsearch-)
   - [GraphDB ☋](#graphdb-)
     - [Nodes](#nodes)
@@ -48,6 +49,7 @@ It was first published on [npm](https://www.npmjs.com/package/gumo) on 21 April 
 
 - Crawl from the [command line](#usage-) or from code.
 - Follow and store the pages on the hostname you start from. Links to other hosts, including subdomains, are not requested. If the start URL redirects between `example.com` and `www.example.com`, both count as the same site.
+- Refuse to be sent into your [internal network](#security-) by a crawled site, and optionally remove hidden text and scripts.
 - Respect robots.txt including `Crawl-delay`, limit the request rate, and retry temporary failures.
 - Scrape meta-tags and body text from every HTML page, in any character set that browsers support. Other files, such as PDFs, are stored with their URL only.
 - Store entire sitemap in a GraphDB (currently supports Neo4J).
@@ -170,6 +172,43 @@ The behavior of the crawler can be customized by passing a custom configuration 
 | * neo4j.url                     | string        |                  | The URI of a running Neo4J instance (uses the Bolt driver to connect)                      | "neo4j://localhost"     |                                                                          |
 | * neo4j.user                    | string        |                  | Neo4J server username                                                                      | "neo4j"                 |                                                                          |
 | * neo4j.password                | string        |                  | Neo4J server password                                                                      | "gumo123"               |                                                                          |
+| security.privateNetworks      | string        | "start-host", "block", "allow" | Which internal addresses may be requested, see [Security](#security-)          | "start-host"            | Only the host you start from may be internal                             |
+| security.hiddenText           | string        | "keep", "remove", "flag" | What to do with text that visitors cannot see                                       | "keep"                  | Hidden text is stored like other text                                    |
+| security.savedHtml            | string        | "original", "safe" | Whether files from `saveOutputAsHtml` keep the scripts of the site                        | "original"              | Files are saved as received                                              |
+| security.maxPageBytes         | int           | above 0          | Largest page to read, in bytes after unpacking. Larger pages are reported as an error      | 16777216 (16 MB)        |                                                                          |
+
+## Security 🔒
+
+A crawled site is a stranger, and it decides what Gumo downloads next. These settings go in their own section. A wrong value throws an error instead of being ignored.
+
+```js
+cron.configure({
+    'security': {
+        'privateNetworks': 'block',
+        'hiddenText': 'remove',
+        'savedHtml': 'safe'
+    },
+    'crawler': { 'url': 'https://www.example.com' }
+})
+```
+
+**Internal addresses (`privateNetworks`).** A site can redirect to `http://localhost:9200` or to the metadata address of a cloud server, and so read what only your computer can reach. Gumo checks the address of every connection, including redirects, retries and robots.txt.
+
+| Value | Use it when |
+| --- | --- |
+| `start-host` | You crawl public sites, `localhost` or an intranet. Only the host and port you start from may be internal. |
+| `block` | Other people choose the start URL, for example in a web service. |
+| `allow` | You crawl an intranet with several hosts or ports, and trust it. Nothing is checked. |
+
+Behind a proxy (`NODE_USE_ENV_PROXY=1`) the proxy makes the connection, so Gumo can only check names that your computer can look up. Block internal addresses in the proxy too.
+
+**Hidden text (`hiddenText`).** Hidden text is a common way to give instructions to an AI model that reads the page. `remove` leaves it out. `flag` keeps it and adds `hasHiddenText` (true or false) to each web page in Elasticsearch and in JSON files. Both look at `hidden`, `aria-hidden="true"`, `display:none` and `visibility:hidden` in a `style` attribute, `<template>`, `<noscript>` and invisible characters. Links in hidden elements are still followed.
+
+This lowers the risk but cannot remove it. Visible text can contain instructions too, and styles in `<style>` or CSS files are not read. Never let an AI model act on crawled text without limits.
+
+**Saved files (`savedHtml`).** An original page runs the site's JavaScript when you open it. `safe` removes scripts, event handlers, `javascript:` links, styles, frames and forms. Images are still loaded from the site.
+
+**Showing stored text in your app.** Titles and text in Elasticsearch and Neo4j are stored exactly as the site wrote them, such as `<script>alert(1)</script>`. Escape them before you put them in a page. Most frameworks do this for you, but not `innerHTML`.
 
 ## ElasticSearch ⚡
 

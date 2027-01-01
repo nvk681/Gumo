@@ -1,10 +1,10 @@
 const { setTimeout: sleep } = require('timers/promises')
 const { isHtml } = require('./html.js')
+const { createSender } = require('./network.js')
 const { parseRobots } = require('./robots.js')
 
 const MAX_REDIRECTS = 10
 const MAX_RETRY_WAIT = 30000
-const MAX_PAGE_BYTES = 16 * 1024 * 1024
 const MAX_ROBOTS_BYTES = 512 * 1024
 const NO_ROBOTS = { isAllowed: () => true, crawlDelay: 0 }
 const REDIRECT_CODES = [301, 302, 303, 307, 308]
@@ -16,6 +16,10 @@ function retryAfter (response) {
   if (!value) return 0
   const wait = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now()
   return wait > 0 ? wait : 0
+}
+
+function formatBytes (bytes) {
+  return bytes >= 1024 * 1024 ? `${Number((bytes / 1024 / 1024).toFixed(1))} MB` : `${bytes} bytes`
 }
 
 /*
@@ -41,8 +45,12 @@ async function readBody (response, limit) {
  *   retries           extra attempts after a temporary failure
  *   retryDelay        wait before the first retry, doubled each time
  *   respectRobotsTxt  when false, robots.txt is never requested
+ *   startUrl          where the crawl starts
+ *   security          { privateNetworks, maxPageBytes }
  */
 function createFetcher (options) {
+  const { privateNetworks, maxPageBytes } = options.security
+  const sender = createSender({ privateNetworks, startUrl: options.startUrl })
   const robots = new Map() // origin -> promise of what parseRobots returns
   const nextRequestAt = new Map() // origin -> earliest time of the next request, when it asks for a delay
 
@@ -63,20 +71,20 @@ function createFetcher (options) {
       let tooLarge = false
       await waitForTurn(url, crawlDelay)
       try {
-        response = await fetch(url, { redirect: 'manual', headers, signal: AbortSignal.timeout(options.timeout) })
+        response = await sender.fetch(url, { redirect: 'manual', headers, signal: AbortSignal.timeout(options.timeout) })
         // Videos and other files are dropped as soon as their headers arrive.
         let body = null
         if (isRobots || isHtml(response.headers.get('content-type'))) {
-          const result = await readBody(response, isRobots ? MAX_ROBOTS_BYTES : MAX_PAGE_BYTES)
+          const result = await readBody(response, isRobots ? MAX_ROBOTS_BYTES : maxPageBytes)
           body = result.body
           tooLarge = result.isTooLarge && !isRobots
         } else {
           await response.body?.cancel()
         }
-        if (tooLarge) throw new Error(`Page is larger than ${MAX_PAGE_BYTES / 1024 / 1024} MB`)
+        if (tooLarge) throw new Error(`Page is larger than ${formatBytes(maxPageBytes)} (security.maxPageBytes)`)
         if (!RETRY_CODES.includes(response.status) || attempt >= options.retries) return { response, body }
       } catch (error) {
-        if (tooLarge || attempt >= options.retries) throw error
+        if (tooLarge || error.code === 'PRIVATE_NETWORK' || attempt >= options.retries) throw error
       }
       const backoff = options.retryDelay * 2 ** attempt
       await sleep(Math.min(Math.max(backoff, retryAfter(response)), MAX_RETRY_WAIT))
@@ -121,10 +129,13 @@ function createFetcher (options) {
     return crawlDelay
   }
 
-  return (url, referer) =>
-    requestFollowing(url, (target) => options.headersFor(target, referer), {
-      check: options.respectRobotsTxt ? checkRobots : undefined
-    })
+  return {
+    fetchPage: (url, referer) =>
+      requestFollowing(url, (target) => options.headersFor(target, referer), {
+        check: options.respectRobotsTxt ? checkRobots : undefined
+      }),
+    close: () => sender.close()
+  }
 }
 
 module.exports = { createFetcher }

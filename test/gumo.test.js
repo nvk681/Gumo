@@ -67,12 +67,15 @@ test('passes the configured connection settings to both clients', async (t) => {
 })
 
 // Crawls a site once with a configured Gumo and returns the summary.
-function crawlOnce (gumo, site, crawler = {}) {
-  gumo.configure({ crawler: { url: site.url(), ...fast, ...crawler } })
+function crawlOnce (gumo, site, crawler = {}, security = {}) {
+  gumo.configure({ security, crawler: { url: site.url(), ...fast, ...crawler } })
   return gumo.insert()
 }
 
 const limit = { timeout: 4000 }
+
+// Uses the built-in fetch, which a test can replace, and allows redirects to another name of this machine.
+const allow = { privateNetworks: 'allow' }
 
 test('insert() resolves with a summary after both stores finish writing', limit, async (t) => {
   const site = await startSite(t, { '/': page('Home', ['/a', '/missing']), '/a': page('A') })
@@ -330,7 +333,7 @@ test('page ids stay the same as in earlier versions', limit, async (t) => {
   t.mock.method(globalThis, 'fetch', async (url) => url.endsWith('robots.txt')
     ? new Response('', { status: 404 })
     : new Response(page('Home'), { headers: { 'content-type': 'text/html' } }))
-  await crawlOnce(new Gumo(), { url: () => 'https://example.com/' })
+  await crawlOnce(new Gumo(), { url: () => 'https://example.com/' }, {}, allow)
   assert.deepEqual([...elastic.docs.keys()], ['182ccedb33a9e03fbf1079b209da1a31'])
 })
 
@@ -407,7 +410,7 @@ for (const [from, to] of [['example.com', 'www.example.com'], ['www.example.com'
       if (url === `https://${from}/`) return new Response(null, { status: 301, headers: { location: `https://${to}/` } })
       return new Response(pages[url] ?? '', { status: pages[url] ? 200 : 404, headers: { 'content-type': 'text/html' } })
     })
-    const summary = await crawlOnce(new Gumo(), { url: () => `https://${from}` }, { Cookie: 'a=1' })
+    const summary = await crawlOnce(new Gumo(), { url: () => `https://${from}` }, { Cookie: 'a=1' }, allow)
     assert.deepEqual(summary.errors, [])
     assert.deepEqual([...elastic.docs.values()].map((doc) => doc.link), [`https://${to}/`, `https://${to}/a`])
     // The cookie was given for one host, so it stays there.
@@ -419,7 +422,7 @@ test('says so when the start URL redirects to another site', limit, async (t) =>
   const site = await startSite(t, { '/x': page('Away') })
   site.routes['/'] = { status: 301, headers: { location: site.otherHostUrl('/x') } }
   const { Gumo } = loadGumo(t)
-  const summary = await crawlOnce(new Gumo(), site)
+  const summary = await crawlOnce(new Gumo(), site, {}, allow)
   assert.equal(summary.pages, 0)
   assert.match(summary.errors[0].message, /Redirects to another site.*localhost/)
 })

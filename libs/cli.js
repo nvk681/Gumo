@@ -20,7 +20,7 @@ Example:
   npx gumo --url https://example.com --depth 2
 `
 
-const SECTIONS = ['crawler', 'elastic', 'neo4j']
+const SECTIONS = ['crawler', 'elastic', 'neo4j', 'security']
 
 // A mistake in what the user typed: show the message, not a stack trace.
 class UsageError extends Error {}

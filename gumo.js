@@ -4,6 +4,8 @@ const { createHash } = require('crypto')
 const sanitize = require('sanitize-filename')
 const { loadConfig, applyParams, checkConfig } = require('./libs/config.js')
 const { parseHtml } = require('./libs/html.js')
+const { toSafeHtml } = require('./libs/safeHtml.js')
+const { cleanMessage, removeInvisible } = require('./libs/text.js')
 const createElasticStore = require('./libs/elasticHandler.js')
 const createGraphStore = require('./libs/graphHandler.js')
 
@@ -15,16 +17,17 @@ function md5 (text) {
 const NOT_HTML = { title: '', text: '' }
 
 // Turns a crawled page into the record that is saved in both stores.
-function readPage (page) {
+function readPage (page, security) {
   // null means a file that is not HTML. A custom crawler may not provide page.html at all.
-  const html = page.html === null ? NOT_HTML : page.html || parseHtml(page.content)
+  const html = page.html === null ? NOT_HTML : page.html || parseHtml(page.content, security)
   return {
     title: html.title,
     link: page.url,
     parent: page.referer,
     dump: html.text,
     meta: [{ description: html.description, keywords: html.keywords }],
-    hash: md5(page.url)
+    hash: md5(page.url),
+    ...(html.hasHiddenText !== undefined && { hasHiddenText: html.hasHiddenText })
   }
 }
 
@@ -33,7 +36,9 @@ function readPage (page) {
  * Long titles are cut, because most systems allow 255 bytes and one character can take 4.
  */
 function fileName ({ title, hash }, type) {
-  const start = [...sanitize(title)].slice(0, 50).join('').trim()
+  let start = [...sanitize(removeInvisible(title))].slice(0, 50).join('').trim()
+  // Windows treats names such as "aux.txt" as a device, also with a space or a small number in them.
+  if (/^(con|prn|aux|nul|com[\d\u00B9\u00B2\u00B3]|lpt[\d\u00B9\u00B2\u00B3])\s*\./i.test(start)) start = ''
   return `${start ? `${start}-` : ''}${hash}.${type}`
 }
 
@@ -73,7 +78,7 @@ async function run (config) {
 
   function report (stage, url, error) {
     // fetch() hides the real reason, such as ECONNREFUSED, in error.cause
-    const message = error.cause?.message || error.cause?.code || error.message || String(error)
+    const message = cleanMessage(String(error.cause?.message || error.cause?.code || error.message || error))
     summary.errors.push({ stage, url, message })
     console.error(`gumo: ${stage} error${url ? ` for ${url}` : ''}: ${message}`)
   }
@@ -133,10 +138,12 @@ async function crawl (config, stores, summary, report) {
   function savePage (page) {
     if (page.referer === '') checkStartRedirect(page.url)
     if (!isOurHost(page.url)) return
-    const record = readPage(page)
+    const record = readPage(page, config.security)
     summary.pages++
     if (config.saveOutputAsHtml === 'Yes' && page.html !== null) {
-      track(writeFile('html', record, page.url + page.content), 'file', page.url)
+      const isSafe = config.security.savedHtml === 'safe'
+      const html = isSafe ? toSafeHtml({ ...record, url: page.url, content: page.content }) : page.url + page.content
+      track(writeFile('html', record, html), 'file', page.url)
     }
     if (config.saveOutputAsJson === 'Yes') {
       track(writeFile('json', record, JSON.stringify(record)), 'file', page.url)

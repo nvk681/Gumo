@@ -7,6 +7,20 @@ function isObject (value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+// The accepted values, with the default first.
+const SECURITY_CHOICES = {
+  privateNetworks: ['start-host', 'block', 'allow'],
+  hiddenText: ['keep', 'remove', 'flag'],
+  savedHtml: ['original', 'safe']
+}
+
+function defaultSecurity () {
+  return {
+    ...Object.fromEntries(Object.entries(SECURITY_CHOICES).map(([key, [first]]) => [key, first])),
+    maxPageBytes: 16 * 1024 * 1024
+  }
+}
+
 function defaultConfig () {
   return {
     url: '',
@@ -26,7 +40,8 @@ function defaultConfig () {
     elastic: 'http://localhost:9200',
     elasticAuth: { apiKey: '', user: '', password: '' },
     neo4j: { url: 'neo4j://localhost', auth: { user: 'neo4j', password: 'gumo123' } },
-    index: 'gumo'
+    index: 'gumo',
+    security: defaultSecurity()
   }
 }
 
@@ -66,9 +81,18 @@ function loadConfig () {
   return config
 }
 
-// Applies the object passed to configure(). Empty values keep the current setting.
+/*
+ * Applies the object passed to configure(). Empty values keep the current setting.
+ * Only in security they do not, so that checkConfig can refuse a mistake there.
+ */
 function applyParams (config, params) {
   if (!isObject(params)) return
+  if (isObject(params.security)) {
+    const given = Object.entries(params.security).filter(([, value]) => value !== undefined)
+    config.security = { ...config.security, ...Object.fromEntries(given) }
+  } else if (params.security !== undefined) {
+    config.security = params.security
+  }
   const { neo4j, elastic, crawler } = params
   if (isObject(neo4j)) {
     config.neo4j.url = neo4j.url || config.neo4j.url
@@ -97,6 +121,21 @@ function applyParams (config, params) {
   }
 }
 
+// A mistake here must never silently mean less protection.
+function checkSecurity (security) {
+  if (!isObject(security)) throw new Error('security must be an object, such as { privateNetworks: \'block\' }')
+  for (const [key, value] of Object.entries(security)) {
+    const choices = SECURITY_CHOICES[key]
+    if (choices && !choices.includes(value)) {
+      throw new Error(`security.${key} must be one of ${choices.join(', ')}, not ${value}`)
+    }
+    if (!choices && key !== 'maxPageBytes') throw new Error(`Unknown setting security.${key}`)
+  }
+  if (!Number.isSafeInteger(security.maxPageBytes) || security.maxPageBytes <= 0) {
+    throw new Error(`security.maxPageBytes must be a whole number above 0, not ${security.maxPageBytes}`)
+  }
+}
+
 /*
  * Checks the settings before a crawl and throws an Error that says what to change.
  * A rate limit that is not a number would otherwise mean no limit at all.
@@ -121,6 +160,7 @@ function checkConfig (config) {
     }
     config[key] = value
   }
+  checkSecurity(config.security)
 }
 
-module.exports = { loadConfig, applyParams, checkConfig }
+module.exports = { defaultSecurity, loadConfig, applyParams, checkConfig }
