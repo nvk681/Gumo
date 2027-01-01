@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Decodes HTML using the `Content-Type` charset, falling back to UTF-8 when it is missing or unknown.
+
 ## [3.0.0] - 2026-12-31
 
 ### Breaking

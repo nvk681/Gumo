@@ -12,6 +12,7 @@
   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 */
+const { MIMEType, TextDecoder } = require('node:util')
 const { createFetcher } = require('../libs/fetcher.js')
 const { parseHtml } = require('../libs/html.js')
 const { version } = require('../package.json')
@@ -334,19 +335,13 @@ Crawler.prototype._isTextContent = function (response) {
 }
 
 Crawler.prototype._getDecodedBody = function (response) {
-  const defaultEncoding = 'utf8'
-  let encoding = defaultEncoding
-
-  if (response.headers['content-encoding']) {
-    encoding = response.headers['content-encoding']
-  }
-  let decodedBody
   try {
-    decodedBody = response.body.toString(encoding)
+    const charset = new MIMEType(response.headers['content-type']).params.get('charset')
+    if (charset) return new TextDecoder(charset).decode(response.body)
   } catch {
-    decodedBody = response.body.toString(defaultEncoding)
+    // Unknown charset or malformed Content-Type: fall back to UTF-8.
   }
-  return decodedBody
+  return response.body.toString('utf8')
 }
 
 // Returns the absolute http(s) links of a page, without duplicates and without #fragments.
