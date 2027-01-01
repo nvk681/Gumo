@@ -8,6 +8,9 @@
 - `crawler.userAgent` sets the name sent to sites and matched in robots.txt ([#7]).
 - `Crawl-delay` in robots.txt is respected, up to 30 seconds ([#9]).
 - XHTML pages are read like HTML pages.
+- The encoding of a page is detected when the page does not declare it, such as Shift_JIS or windows-1251. `crawler.defaultEncoding` sets it by hand.
+- `charset` and `charsetSource` are stored with every page, so wrong guesses can be found.
+- Encodings that browsers refuse, such as UTF-7, are listed in `errors`.
 - `security.privateNetworks` decides which internal addresses may be requested: `start-host`, `block` or `allow`.
 - `security.hiddenText` can `remove` or `flag` text that visitors cannot see.
 - `security.savedHtml: 'safe'` removes scripts, frames and forms from saved HTML files.

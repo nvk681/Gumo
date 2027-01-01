@@ -116,6 +116,7 @@ function Crawler () {
   this.retries = DEFAULT_RETRIES
   this.retryDelay = DEFAULT_RETRY_DELAY
   this.respectRobotsTxt = true
+  this.defaultEncoding = ''
   this.security = defaultSecurity()
 
   // An empty whiteList allows everything. The blackList always wins.
@@ -149,6 +150,7 @@ Crawler.prototype.configure = function (options) {
   this.retries = options?.retries ?? this.retries
   this.retryDelay = options?.retryDelay ?? this.retryDelay
   this.respectRobotsTxt = options?.respectRobotsTxt ?? this.respectRobotsTxt
+  this.defaultEncoding = options?.defaultEncoding || this.defaultEncoding
   this.security = { ...this.security, ...options?.security }
   this.shouldCrawl = (options && options.shouldCrawl) || this.shouldCrawl
   this.shouldCrawlLinksFrom = (options && options.shouldCrawlLinksFrom) || this.shouldCrawlLinksFrom
@@ -302,7 +304,8 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
       })
     }
     const isTextContent = self._isTextContent(response)
-    const body = isTextContent ? decodeHtml(response.body, response.headers['content-type']) : '<<...binary content (omitted by js-crawler)...>>'
+    const decoded = isTextContent ? decodeHtml(response.body, response.headers['content-type'], self.defaultEncoding) : null
+    const body = decoded ? decoded.text : '<<...binary content (omitted by js-crawler)...>>'
 
     if (!error && (response.statusCode === 200)) {
       // If no redirects, then response.request.uri.href === url, otherwise last url
@@ -312,6 +315,7 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
         const html = isTextContent ? parseHtml(body, self.security) : null
         self.onSuccess({
           html: html, // the parsed page, so nobody has to parse it again
+          encoding: decoded, // { charset, charsetSource, refused }, or null for a file that is not HTML
           url: lastUrlInRedirectChain,
           status: response.statusCode,
           content: body,

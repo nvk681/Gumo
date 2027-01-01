@@ -1,6 +1,8 @@
 const fs = require('fs')
 const path = require('path')
 
+const { isKnownCharset } = require('./charset.js')
+
 const builtInCrawler = path.join(__dirname, '..', 'crawler', 'crawler.js')
 
 function isObject (value) {
@@ -37,6 +39,7 @@ function defaultConfig () {
     whiteList: [],
     blackList: [],
     depth: 3,
+    defaultEncoding: '', // empty means detect it
     elastic: 'http://localhost:9200',
     elasticAuth: { apiKey: '', user: '', password: '' },
     neo4j: { url: 'neo4j://localhost', auth: { user: 'neo4j', password: 'gumo123' } },
@@ -107,7 +110,7 @@ function applyParams (config, params) {
     }
   }
   if (isObject(crawler)) {
-    for (const key of ['url', 'userAgent', 'saveOutputAsHtml', 'saveOutputAsJson', 'maxRequestsPerSecond', 'maxConcurrentRequests', 'depth']) {
+    for (const key of ['url', 'userAgent', 'saveOutputAsHtml', 'saveOutputAsJson', 'maxRequestsPerSecond', 'maxConcurrentRequests', 'depth', 'defaultEncoding']) {
       config[key] = crawler[key] || config[key]
     }
     // 0 and false are real choices here
@@ -159,6 +162,9 @@ function checkConfig (config) {
       throw new Error(`crawler.${key} must be a number ${key === 'retries' ? 'of 0 or more' : 'above 0'}, not ${config[key]}`)
     }
     config[key] = value
+  }
+  if (config.defaultEncoding && !isKnownCharset(config.defaultEncoding)) {
+    throw new Error(`crawler.defaultEncoding is not an encoding that browsers know: ${config.defaultEncoding}`)
   }
   checkSecurity(config.security)
 }

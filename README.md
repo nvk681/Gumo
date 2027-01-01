@@ -163,6 +163,7 @@ The behavior of the crawler can be customized by passing a custom configuration 
 | crawler.respectRobotsTxt      | boolean       | true/false       | Whether to skip pages that robots.txt disallows, and wait as long as its `Crawl-delay` asks (at most 30 seconds)                          | true                    | Disallowed pages are skipped and counted in `blockedByRobots`            |
 | crawler.whiteList             | Array(string) |                  | If populated, only these URLs will be traversed                                            | [] (empty array)        | All URLs with the same hostname as the "url" attribute will be traversed |
 | crawler.blackList             | Array(string) |                  | If populated, these URLs will ignored                                                      | [] (empty array)        |                                                                          |
+| crawler.defaultEncoding       | string        | such as "shift_jis" | Encoding of pages that do not say which one they use. Set it when you know the site and its text comes out garbled | "" (empty string) | The encoding is detected |
 | crawler.depth                 | int           | range: 1 to 999  | Depth up to which nested hyperlinks will be followed                                       | 3                       |                                                                          |
 | * elastic.url                   | string        |                  | URI of the ElasticSearch instance to connect to                                            | "http://localhost:9200" |                                                                          |
 | * elastic.index                 | string        |                  | The name of the ElasticSearch index to store results in                                    | "gumo"                  |                                                                          |
@@ -213,6 +214,19 @@ This lowers the risk but cannot remove it. Visible text can contain instructions
 ## ElasticSearch ⚡
 
 Page content is stored with the URL and a hash. The index is set via the `elastic.index` config (or `config.json`). If the index does not exist, it is created. Gumo uses the official `@elastic/elasticsearch` client; each page is indexed with **id** = hash and **document** = the page object (no separate type field).
+
+### Encodings
+
+Gumo reads every encoding in the [standard for browsers](https://encoding.spec.whatwg.org/). It looks at the byte order mark, the `Content-Type` header, the `<meta>` tag or XML declaration, and then at the text itself. Each page is stored with:
+
+| Field | Example | Meaning |
+| --- | --- | --- |
+| `charset` | `shift_jis` | The encoding that was used |
+| `charsetSource` | `detected` | `bom`, `header`, `meta`, `detected` (found from the text) or `default` (not recognized, or plain ASCII) |
+
+Detection is a guess. In our measurement with Wikipedia text in 24 combinations of language and encoding, it was right for 93% of the samples of 200 characters, but only for about 74% of those with 20. Polish, Czech and Lithuanian are the weakest. If text is garbled, search for `charsetSource: detected` and set `crawler.defaultEncoding`.
+
+UTF-7, UTF-32, HZ-GB-2312, ISO-2022-CN and ISO-2022-KR are not supported, as in browsers, partly because they can hide scripts from security checks. Such pages are listed in `errors`.
 
 ### Logging in
 
