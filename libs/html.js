@@ -16,6 +16,11 @@ function isHtml (contentType) {
   return /^\s*(text\/html|application\/xhtml\+xml)\s*(;|$)/i.test(contentType ?? '')
 }
 
+// Returns the type from a Content-Type header without its parameters, such as "application/pdf".
+function mimeType (contentType) {
+  return (contentType ?? '').split(';')[0].trim().toLowerCase()
+}
+
 // Returns the value a browser would use for a property in a style attribute, or undefined.
 function readStyle (style, property) {
   let value
@@ -70,6 +75,7 @@ function parseHtml (html, { hiddenText = 'keep' } = {}) {
   const titleParts = []
   const textParts = []
   let base = null
+  let language // from <html lang>
   let titleCount = 0
   const visibility = hiddenText === 'keep' ? null : createVisibility()
   let hasHiddenText = false
@@ -84,6 +90,7 @@ function parseHtml (html, { hiddenText = 'keep' } = {}) {
       if (name === 'meta' && attributes.name && attributes.content !== undefined) {
         meta[attributes.name.toLowerCase()] ??= attributes.content
       }
+      if (name === 'html') language ||= attributes.lang || attributes['xml:lang']
       if (name === 'title') titleCount++
       if (NOT_BODY_TEXT.has(name)) skipping ??= name
     },
@@ -113,7 +120,8 @@ function parseHtml (html, { hiddenText = 'keep' } = {}) {
     keywords: meta['key-words'] ?? meta.keywords,
     text: textParts.join('').replace(/\s+/g, ' ').trim(),
     links,
-    base
+    base,
+    ...(language && { language })
   }
   if (hiddenText === 'keep') return page
 
@@ -125,4 +133,4 @@ function parseHtml (html, { hiddenText = 'keep' } = {}) {
   return hiddenText === 'flag' ? { ...page, hasHiddenText } : page
 }
 
-module.exports = { isHtml, parseHtml }
+module.exports = { isHtml, mimeType, parseHtml }

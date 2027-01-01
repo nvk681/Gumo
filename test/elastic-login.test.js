@@ -21,7 +21,7 @@ const none = { apiKey: '', user: '', password: '' }
 test('sends an API key or a user name and password', async (t) => {
   const elastic = await startElastic(t, 200)
   for (const login of [none, { ...none, apiKey: 'abc' }, { ...none, user: 'u', password: 'p' }]) {
-    const store = createElasticStore({ elastic: elastic.url, elasticAuth: login, index: 'gumo' })
+    const store = createElasticStore({ elastic: elastic.url, elasticAuth: login, index: 'gumo', elasticOptions: {} })
     await store.connect()
     await store.close()
   }
@@ -31,7 +31,7 @@ test('sends an API key or a user name and password', async (t) => {
 test('a refused login gives a clear message without the secret', async (t) => {
   const elastic = await startElastic(t, 401)
   for (const [login, word] of [[none, 'required'], [{ ...none, apiKey: 'top-secret' }, 'failed'], [{ ...none, user: 'u', password: 'top-secret' }, 'failed']]) {
-    const store = createElasticStore({ elastic: elastic.url, elasticAuth: login, index: 'gumo' })
+    const store = createElasticStore({ elastic: elastic.url, elasticAuth: login, index: 'gumo', elasticOptions: {} })
     const error = await store.connect().then(() => null, (e) => e)
     await store.close()
     assert.match(error.message, new RegExp(`login ${word} \\(HTTP 401\\)`))

@@ -8,7 +8,7 @@
     },
     "scripts": {
         "test": "node --require ./test/helpers/offline.js --test \"test/*.test.js\"",
-        "test:integration": "node --test \"test/integration/*.test.js\"",
+        "test:integration": "node --test --test-concurrency=1 \"test/integration/*.test.js\"",
         "test:secure": "node --test \"test/secure/*.test.js\"",
         "build": "npm install",
         "start": "npm run dev",

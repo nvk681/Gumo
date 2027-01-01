@@ -221,7 +221,7 @@ test('does not crawl when there is nowhere to save pages', limit, async (t) => {
 test('an existing index is not an error', limit, async (t) => {
   const site = await startSite(t, { '/': page('Home') })
   const { Gumo, elastic } = loadGumo(t)
-  elastic.indices.add('gumo')
+  elastic.indices.set('gumo', {})
   const summary = await crawlOnce(new Gumo(), site)
   assert.deepEqual(summary.errors, [])
 })
@@ -484,4 +484,85 @@ test('an unknown defaultEncoding is refused', (t) => {
     gumo.configure({ crawler: { url: 'https://example.com', defaultEncoding } })
     assert.throws(() => gumo.insert(), /defaultEncoding is not an encoding/)
   }
+})
+
+test('stores the declared language and the type of each page', limit, async (t) => {
+  const site = await startSite(t, {
+    '/': `<html lang="de-AT">${page('Home', ['/header', '/both', '/many', '/bad', '/f.pdf'])}`,
+    '/header': { headers: { 'content-language': 'pt_BR', 'content-type': 'Text/HTML; charset=utf-8' }, body: 'x' },
+    '/both': { headers: { 'content-language': 'fr' }, body: '<html lang="nb">x' },
+    '/many': { headers: { 'content-language': 'fr, de' }, body: 'x' },
+    '/bad': '<html lang="not a language">x',
+    '/f.pdf': { headers: { 'content-type': 'application/pdf' }, body: '%PDF' }
+  })
+  const { Gumo, elastic } = loadGumo(t)
+  await crawlOnce(new Gumo(), site)
+  const docs = Object.fromEntries([...elastic.docs.values()].map((doc) => [new URL(doc.link).pathname, [doc.language, doc.contentType]]))
+  assert.deepEqual(docs, {
+    '/': ['de', 'text/html'], '/header': ['pt', 'text/html'], '/both': ['no', 'text/html'], '/many': [undefined, 'text/html'],
+    '/bad': [undefined, 'text/html'], '/f.pdf': [undefined, 'application/pdf']
+  })
+})
+
+test('attachments: files are downloaded only when asked, and not when too large', limit, async (t) => {
+  const pdf = { headers: { 'content-type': 'application/pdf' } }
+  const site = await startSite(t, {
+    '/': page('Home', ['/small.pdf', '/big.pdf', '/video']),
+    '/small.pdf': { ...pdf, body: '%PDF small' },
+    '/big.pdf': { ...pdf, body: '%PDF'.repeat(100) },
+    '/video': { headers: { 'content-type': 'video/mp4' }, body: 'movie' }
+  })
+  for (const attachments of [false, true]) {
+    const { Gumo, elastic } = loadGumo(t)
+    const gumo = new Gumo()
+    gumo.configure({ elastic: { attachments, maxAttachmentBytes: 100 } })
+    const summary = await crawlOnce(gumo, site)
+    assert.equal(summary.stored.elasticsearch, 4)
+    const data = Object.fromEntries([...elastic.docs.values()].map((doc) => [new URL(doc.link).pathname, doc.data]))
+    assert.deepEqual(data, { '/': undefined, '/big.pdf': undefined, '/video': undefined, '/small.pdf': attachments ? Buffer.from('%PDF small').toString('base64') : undefined })
+    assert.deepEqual(summary.errors.map((error) => error.message), attachments ? ['File is larger than 100 bytes (elastic.maxAttachmentBytes), so it is stored without its text'] : [])
+  }
+})
+
+test('the crawl waits while the databases are too slow, so the memory stays limited', { timeout: 20000 }, async (t) => {
+  const size = 4 * 1024 * 1024
+  const names = Array.from({ length: 60 }, (_, i) => `/${i}`)
+  const site = await startSite(t, { '/': page('Home', names) })
+  for (const name of names) site.routes[name] = `<title>${name}</title>${'a'.repeat(size)}`
+  const { Gumo, elastic } = loadGumo(t)
+  let release
+  const blocked = new Promise((resolve) => { release = resolve })
+  const { Client } = require('@elastic/elasticsearch')
+  t.mock.method(Client.prototype, 'ping', async function () {
+    const { bulk } = this.helpers
+    this.helpers.bulk = async (options) => { await blocked; return bulk(options) }
+  })
+  const done = crawlOnce(new Gumo(), site)
+  await new Promise((resolve) => setTimeout(resolve, 3000))
+  const read = site.paths().length
+  assert.ok(read < 30, `${read} pages of 4 MB were read while nothing could be stored`)
+  release()
+  const summary = await done
+  assert.equal(summary.stored.elasticsearch, 61)
+  assert.equal(elastic.docs.size, 61)
+})
+
+test('wrong elastic settings are refused before anything is requested', (t) => {
+  const { Gumo } = loadGumo(t)
+  for (const [key, ...values] of [['pipeline', 1], ['semantic', 'x'.slice(1), 1], ['attachments', 'Yes'], ['maxAttachmentBytes', 0, 1.5], ['purge', 'yes', true], ['purgeLimit', 20, -1, '0.2']]) {
+    for (const value of values) {
+      const gumo = new Gumo()
+      gumo.configure({ elastic: { [key]: value }, crawler: { url: 'https://example.com' } })
+      assert.throws(() => gumo.insert(), new RegExp(`elastic\\.${key} must be`), `${key} ${value}`)
+    }
+  }
+})
+
+test('semantic search comes with a warning about license and cost', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const { Gumo } = loadGumo(t)
+  const gumo = new Gumo()
+  gumo.configure({ elastic: { semantic: true } })
+  await crawlOnce(gumo, site)
+  assert.match(console.error.mock.calls[0].arguments[0], /license.*cost money/)
 })

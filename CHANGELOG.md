@@ -8,6 +8,11 @@
 - `crawler.userAgent` sets the name sent to sites and matched in robots.txt ([#7]).
 - `Crawl-delay` in robots.txt is respected, up to 30 seconds ([#9]).
 - XHTML pages are read like HTML pages.
+- `language` and `contentType` are stored with every page. In new indexes, text is also stored in a field for its language, such as `content.de`, so that searches find other forms of a word.
+- `elastic.attachments` reads the text of PDF, Word and similar files.
+- `elastic.purge` reports or removes pages that the site has deleted.
+- `elastic.pipeline` sends pages through your own ingest pipeline.
+- `elastic.semantic` adds a field for search by meaning.
 - The encoding of a page is detected when the page does not declare it, such as Shift_JIS or windows-1251. `crawler.defaultEncoding` sets it by hand.
 - `charset` and `charsetSource` are stored with every page, so wrong guesses can be found.
 - Encodings that browsers refuse, such as UTF-7, are listed in `errors`.
@@ -19,6 +24,8 @@
 ### Changed
 
 - **Internal addresses are refused, except the host and port you start from.** This also applies to links to another port, such as from `localhost:3000` to `localhost:8080`. Set `security.privateNetworks: 'allow'` to crawl them as before.
+- New indexes get a fixed layout instead of one that Elasticsearch guesses. Existing indexes are not changed.
+- Pages are sent to Elasticsearch in batches, which is much faster. The crawl waits when a database is too slow, so the memory stays limited.
 - **Saved files have new names:** `<title>-<hash>.html` and `.json`, where the hash is the page id used in both databases ([#5]).
 - **Links to other sites are no longer requested.** Gumo downloaded those pages and then threw them away. Broken links to other sites are therefore no longer listed in `errors`.
 - `insert()` throws an error for settings that make no sense, such as `maxRequestsPerSecond: -1`, which used to turn the rate limit off.

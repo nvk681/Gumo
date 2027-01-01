@@ -28,6 +28,13 @@ npm run dev -- https://example.com
 docker compose down --volumes
 ```
 
+To test with the ICU plugin for Asian languages:
+
+```bash
+docker compose --profile icu up -d --wait elasticsearch-icu neo4j
+ELASTIC_URL=http://localhost:9202 ELASTIC_ICU=1 node --test test/integration/elasticsearch.test.js
+```
+
 To test logging in to an Elasticsearch server with security turned on:
 
 ```bash
@@ -54,6 +61,8 @@ Only crawl sites you own or are allowed to crawl.
 | `libs/text.js` | Invisible characters, and messages that are safe to print |
 | `libs/safeHtml.js` | Removes scripts from saved HTML files |
 | `libs/elasticHandler.js`, `libs/graphHandler.js` | Save pages to Elasticsearch and Neo4j |
+| `libs/elasticSchema.js`, `libs/language.js` | Layout of a new index, and the analyzer of each language |
+| `libs/purge.js` | Finds and removes pages that the site has deleted |
 | `libs/config.js` | Defaults and `config.json` |
 | `test/helpers/` | Local test site and fake stores |
 
