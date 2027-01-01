@@ -8,6 +8,7 @@ const { readContent, toMarkdownFile } = require('./libs/content.js')
 const { createDuplicates } = require('./libs/duplicates.js')
 const { declaredLanguage } = require('./libs/language.js')
 const { purge } = require('./libs/purge.js')
+const { loadPlaywright, openRenderer } = require('./libs/render.js')
 const { toSafeHtml } = require('./libs/safeHtml.js')
 const { openState } = require('./libs/state.js')
 const { cleanMessage, removeInvisible } = require('./libs/text.js')
@@ -127,7 +128,15 @@ gumo.prototype.insert = function (hooks = {}) {
   const config = structuredClone(this._config)
   checkConfig(config)
   checkHooks(hooks)
+  if (!config.useElastic && !config.useNeo4j && !savesFiles(config) && !hooks.onPage) {
+    throw new Error('There is nowhere to put the pages: both databases are off. Turn on a crawler.saveOutputAs... setting or pass onPage')
+  }
+  if (config.render === 'browser') loadPlaywright() // says at once when it is missing
   return run(config, hooks)
+}
+
+function savesFiles (config) {
+  return [config.saveOutputAsHtml, config.saveOutputAsJson, config.saveOutputAsMarkdown].includes('Yes')
 }
 
 function checkHooks ({ onPage, onError, signal }) {
@@ -155,15 +164,15 @@ async function run (config, hooks) {
     }
   }
 
+  const renderer = config.render === 'browser' ? await openRenderer({ timeout: config.timeout, maxPageBytes: config.security.maxPageBytes }) : null
   const stores = [config.useElastic && createElasticStore(config), config.useNeo4j && createGraphStore(config)].filter(Boolean)
   try {
     const connected = await connect(stores, report)
-    const savesFiles = [config.saveOutputAsHtml, config.saveOutputAsJson, config.saveOutputAsMarkdown].includes('Yes')
-    if (connected.length > 0 || savesFiles || hooks.onPage) {
-      await crawl(config, hooks, connected, summary, report)
+    if (connected.length > 0 || savesFiles(config) || hooks.onPage) {
+      await crawl(config, { ...hooks, renderer }, connected, summary, report)
     }
   } finally {
-    await Promise.allSettled(stores.map((store) => store.close()))
+    await Promise.allSettled([...stores, ...(renderer ? [renderer] : [])].map((opened) => opened.close()))
   }
   return summary
 }
@@ -197,15 +206,17 @@ async function crawl (config, hooks, stores, summary, report) {
   const writes = new Set()
   const state = config.stateFile ? openState(config.stateFile, config) : null
   state?.resume?.hosts.forEach((host) => hosts.add(host))
-  const duplicates = config.deduplicate ? createDuplicates(isOurHost) : null
+  const duplicates = config.deduplicate ? createDuplicates(isOurHost, state?.resume?.duplicates) : null
   const elastic = stores.find(({ getCached }) => getCached)
   if (duplicates) summary.duplicates = 0
   if (config.onlyChanged) summary.unchanged = 0
   if (config.respectMetaRobots) summary.notIndexed = 0
   let waitingBytes = 0
   const shouldPause = () => waitingBytes > MAX_WAITING_BYTES || writes.size > MAX_WAITING_WRITES
-  const seen = new Map() // URL -> HTTP status, for elastic.purge
+  const seen = new Map(state?.resume?.statuses) // URL -> HTTP status, for elastic.purge
   const { attachments, maxAttachmentBytes, purge: purgeMode } = config.elasticOptions
+
+  let onSettled = () => {} // called after every write
 
   // Resolves to whether it worked, and never rejects.
   function track (promise, stage, url, bytes = 0) {
@@ -216,6 +227,7 @@ async function crawl (config, hooks, stores, summary, report) {
     }).finally(() => {
       writes.delete(write)
       waitingBytes -= bytes
+      onSettled()
     })
     writes.add(write)
     return write
@@ -265,46 +277,45 @@ async function crawl (config, hooks, stores, summary, report) {
     return (await Promise.all(results)).every(Boolean)
   }
 
-  // Resolves to whether the page is finished, so that a resumed crawl can leave it out.
+  // Resolves to whether the page is finished, so that a resumed crawl can leave it out, and what to remember about it.
   async function savePage (page) {
     seen.set(page.url, 200)
     if (page.isStart ?? page.referer === '') checkStartRedirect(page.url)
-    if (!isOurHost(page.url)) return true
+    if (!isOurHost(page.url)) return { isDone: true }
     summary.pages++
     if (page.encoding?.refused) {
       report('crawl', page.url, new Error(`Encoding ${page.encoding.refused} is not supported by browsers or Gumo, so the text may be unreadable`))
     }
     if (page.noindex) {
       summary.notIndexed++
-      return true
+      return { isDone: true }
     }
     // null means a file that is not HTML. A custom crawler may not provide page.html at all.
     const html = page.html === null ? NOT_HTML : page.html || parseHtml(page.content, config.security)
     const { record, markdown } = readPage(page, html, config)
-    if (duplicates) {
-      const { address, isStored } = duplicates.check(record)
-      if (isStored) {
-        summary.duplicates++
-        return true
-      }
-      record.link = address
-      record.hash = md5(address)
+    if (!duplicates) return { isDone: await store(page, record, markdown) }
+    const { address, remember } = duplicates.check(record)
+    record.link = address
+    record.hash = md5(address)
+    const { isCopy, isStored } = await duplicates.storeOnce(address, () => {
       record.parent = duplicates.addressOf(record.parent)
-    }
-    return store(page, record, markdown)
+      return store(page, record, markdown)
+    })
+    if (isCopy) summary.duplicates++
+    return { isDone: isStored, duplicate: remember }
   }
 
-  // Runs the work for one page and remembers in the state file that it is done.
+  // Runs the work for one page and remembers in the state file that it is done. ready is what the page has to wait for.
   function finish (url, urls, ready, work) {
     const done = (async () => {
-      let isDone = false
+      let result = { isDone: false }
       try {
-        isDone = await work()
+        result = await work()
       } catch (error) {
         report('page', url, error)
       }
-      await ready
-      if (isDone) state?.done([...new Set([url, ...urls])])
+      const isReady = (await ready) ?? true
+      if (result.isDone && isReady) state?.done([...new Set([url, ...urls])], { status: 200, duplicate: result.duplicate })
     })()
     track(done, 'state', url)
   }
@@ -318,13 +329,14 @@ async function crawl (config, hooks, stores, summary, report) {
         shouldFollowLink: isOurHost,
         shouldPause,
         signal: hooks.signal,
+        renderer: hooks.renderer,
         getCached: config.onlyChanged && elastic ? (url) => elastic.getCached(md5(url)) : undefined,
         onFound: state ? (links) => state.found(links) : undefined,
         onUnchanged: ({ url }) => {
           seen.set(url, 200)
           summary.pages++
           summary.unchanged++
-          finish(url, [], null, async () => true)
+          finish(url, [], null, async () => ({ isDone: true }))
         },
         files: attachments ? { types: ATTACHMENT_TYPES, maxBytes: maxAttachmentBytes } : null
       })
@@ -333,9 +345,10 @@ async function crawl (config, hooks, stores, summary, report) {
         (page) => finish(page.url, page.response?.redirects ?? [], page.ready, () => savePage(page)),
         ({ url, status, error, response }) => {
           // After a redirect, the status belongs to another page.
-          if (status && response.redirects?.length === 1) seen.set(url, status)
+          const ownStatus = response?.redirects?.length === 1 ? status : undefined
+          if (ownStatus) seen.set(url, ownStatus)
           // A page that did not answer at all is tried again when the crawl is resumed.
-          if (status || error?.code === 'ROBOTS_DISALLOWED') state?.done([url])
+          if (status || error?.code === 'ROBOTS_DISALLOWED') state?.done([url], { status: ownStatus })
           if (error?.code === 'ROBOTS_DISALLOWED') {
             summary.blockedByRobots++
           } else {
@@ -348,7 +361,7 @@ async function crawl (config, hooks, stores, summary, report) {
   // Work can start more work, such as a page that waits for onPage before it is stored.
   while (writes.size > 0) {
     for (const store of stores) store.flush?.()
-    await Promise.race(writes)
+    await new Promise((resolve) => { onSettled = resolve })
   }
   const aliases = duplicates?.aliases().map((page) => ({ ...page, hash: md5(page.link) })) ?? []
   if (aliases.length > 0) await Promise.all(stores.map((store) => track(store.setAliases(aliases), store.name, null)))
@@ -359,7 +372,7 @@ async function crawl (config, hooks, stores, summary, report) {
   const origins = new Set([...seen].filter(([url, status]) => status === 200 && isOurHost(url)).map(([url]) => new URL(url).origin))
   const wanted = ['elasticsearch', ...(config.useNeo4j ? ['neo4j'] : [])]
   const missing = wanted.filter((name) => !stores.some((store) => store.name === name))
-  if (summary.pages === 0 || missing.length > 0 || summary.stoppedBy) {
+  if (origins.size === 0 || missing.length > 0 || summary.stoppedBy) {
     const reason = missing.length > 0
       ? `${missing.join(' and ')} cannot be used`
       : summary.stoppedBy ? `the crawl was ended early by ${summary.stoppedBy}` : 'no page could be read'

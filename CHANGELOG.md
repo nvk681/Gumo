@@ -21,8 +21,26 @@
 - `security.savedHtml: 'safe'` removes scripts, frames and forms from saved HTML files.
 - `security.maxPageBytes` changes the 16 MB page limit.
 
+- `crawler.maxPages` and `crawler.maxDuration` end a crawl early. `summary.stoppedBy` says why.
+- `crawler.stateFile` and `--resume` let a crawl go on after a limit, a crash or Ctrl+C.
+- `crawler.sitemap` also crawls the pages in the sitemaps of the site.
+- `crawler.ignoreParams` removes tracking parameters such as `utm_*` from links.
+- `crawler.deduplicate` stores a page with several addresses once, and keeps the others in `aliases`.
+- `crawler.respectMetaRobots` respects `noindex` and `nofollow`.
+- `crawler.onlyChanged` skips pages that did not change since the last crawl.
+- `crawler.autoThrottle` slows down when a site struggles.
+- `crawler.render: 'browser'` runs the scripts of pages, with Playwright installed by you.
+- `crawler.mainText` and `crawler.saveOutputAsMarkdown` store the text without menus and footers.
+- `extract` stores your own fields, chosen with CSS selectors.
+- Each page is stored with its status, time, canonical address, headings, Open Graph, JSON-LD and dates.
+- `insert({ onPage, onError, signal })` follows a crawl and stops it.
+- `elastic: false` and `neo4j: false` turn a database off.
+- TypeScript types.
+
 ### Changed
 
+- For custom crawlers: `page.html.links` is a list of `{ href, nofollow }` instead of strings.
+- Ctrl+C on the command line stores what was read before it quits, and exits with code 130. Press it twice to quit at once.
 - **Internal addresses are refused, except the host and port you start from.** This also applies to links to another port, such as from `localhost:3000` to `localhost:8080`. Set `security.privateNetworks: 'allow'` to crawl them as before.
 - New indexes get a fixed layout instead of one that Elasticsearch guesses. Existing indexes are not changed.
 - Pages are sent to Elasticsearch in batches, which is much faster. The crawl waits when a database is too slow, so the memory stays limited.

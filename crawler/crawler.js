@@ -30,6 +30,7 @@ const DEFAULT_MAX_REQUESTS_PER_SECOND = 5
 const DEFAULT_TIMEOUT = 30000
 const DEFAULT_RETRIES = 2
 const DEFAULT_RETRY_DELAY = 500
+const MAX_CACHED_SCRIPTS = 64 * 1024 * 1024 // bytes
 const DEFAULT_USERAGENT = `gumo/${version} (+https://github.com/nvk681/Gumo)`
 
 /*
@@ -125,6 +126,10 @@ function Crawler () {
   this.respectMetaRobots = false
   this.autoThrottle = false
   this.signal = undefined
+  this.renderer = null // runs the scripts of pages, see libs/render.js
+  this._nextRequestAt = 0 // only used with a renderer
+  this._scripts = new Map() // URL -> promise of a script that many pages use
+  this._scriptBytes = 0
   this.stoppedBy = null // 'maxPages', 'maxDuration' or 'signal' when the crawl ended early
   this._pageCount = 0
   this.security = defaultSecurity()
@@ -169,7 +174,7 @@ Crawler.prototype.configure = function (options) {
   this.retryDelay = options?.retryDelay ?? this.retryDelay
   this.respectRobotsTxt = options?.respectRobotsTxt ?? this.respectRobotsTxt
   this.files = options?.files || this.files
-  for (const key of ['maxPages', 'maxDuration', 'sitemap', 'ignoreParams', 'respectMetaRobots', 'autoThrottle', 'signal', 'getCached']) {
+  for (const key of ['maxPages', 'maxDuration', 'sitemap', 'ignoreParams', 'respectMetaRobots', 'autoThrottle', 'signal', 'getCached', 'renderer']) {
     this[key] = options?.[key] ?? this[key]
   }
   this.shouldPause = options?.shouldPause || this.shouldPause
@@ -205,11 +210,42 @@ Crawler.prototype.request = async function ({ url, referer }, callback) {
       request: { uri: { href: result.url } },
       redirects: result.visited
     }
+    if (this._isTextContent(response)) {
+      response.decoded = decodeHtml(response.body, response.headers['content-type'], this.defaultEncoding)
+      if (this.renderer && response.statusCode === 200) {
+        const { href } = response.request.uri
+        response.decoded.text = await this.renderer.render({ url: href, html: response.decoded.text, headers: response.headers },
+          (resource, headers, type) => this._loadResource(resource, href, headers, type), this._abort.signal)
+      }
+    }
   } catch (err) {
     error = err
   }
   // Outside the try block, so an error thrown by the callback is not mistaken for a failed request
   callback(error, response)
+}
+
+// Answers a request of the browser. It counts for the rate limit like a page.
+Crawler.prototype._loadResource = async function (url, referer, headers, type) {
+  if (this.blackList.some((part) => url.includes(part))) throw new Error('In the blackList')
+  const load = async () => {
+    const interval = 1000 / this.maxRequestsPerSecond
+    const turn = Math.max(Date.now(), this._nextRequestAt)
+    this._nextRequestAt = turn + interval
+    await sleep(turn - Date.now(), undefined, { signal: this._abort.signal })
+    return this._fetcher.fetchResource(url, referer, headers)
+  }
+  if (type !== 'script') return load()
+  if (this._scripts.has(url)) return this._scripts.get(url)
+  const script = load()
+  if (this._scriptBytes < MAX_CACHED_SCRIPTS) {
+    this._scripts.set(url, script)
+    script.then(({ status, body }) => {
+      this._scriptBytes += body.length
+      if (status !== 200) this._scripts.delete(url)
+    }, () => this._scripts.delete(url))
+  }
+  return script
 }
 
 Crawler.prototype._createExecutor = function () {
@@ -220,6 +256,7 @@ Crawler.prototype._createExecutor = function () {
     canProceed: function () {
       // Requests on their way may all turn into pages, so they count too.
       if (self.maxPages > 0 && self._pageCount + self._concurrentRequestNumber >= self.maxPages) return false
+      if (self.renderer && Date.now() + 2 < self._nextRequestAt) return false // the timers of Node.js can be a little early
       return self._concurrentRequestNumber < self.maxConcurrentRequests && !self.shouldPause()
     }
   })
@@ -325,6 +362,7 @@ Crawler.prototype._requestUrl = function (options, callback) {
   self._currentUrlsToCrawl.add(url)
   this.workExecutor.submit(function (options, callback) {
     self._concurrentRequestNumber++
+    if (self.renderer) self._nextRequestAt = Math.max(Date.now(), self._nextRequestAt) + 1000 / self.maxRequestsPerSecond
     self.request(options, function (error, response) {
       try {
         callback(error, response)
@@ -385,7 +423,7 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
       })
     }
     const isTextContent = self._isTextContent(response)
-    const decoded = isTextContent ? decodeHtml(response.body, response.headers['content-type'], self.defaultEncoding) : null
+    const decoded = response?.decoded ?? null
     const body = decoded ? decoded.text : '<<...binary content (omitted by js-crawler)...>>'
 
     if (!error && response.statusCode === 304 && response.cached) {
@@ -412,7 +450,7 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
           isStart,
           noindex: robotsTags.noindex,
           links, // absolute addresses of all links that may be followed, also those to other sites
-          // Resolves when everything that this page started is known, which is the sitemap for the start page
+          // Resolves when the sitemap is read, which is part of the start page. To false when the crawl ended before that
           ready: new Promise((resolve) => { sitemapIsRead = resolve }),
           html: html, // the parsed page, so nobody has to parse it again
           encoding: decoded, // { charset, charsetSource, refused }, or null for a file that is not HTML
@@ -430,9 +468,9 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
           self._queue(self._allowed(links), lastUrlInRedirectChain, depth - 1)
         }
         if (isStart && self.sitemap) {
-          self._hold(() => self._readSitemaps(new URL(lastUrlInRedirectChain).origin)).finally(sitemapIsRead)
+          self._hold(() => self._readSitemaps(new URL(lastUrlInRedirectChain).origin)).finally(() => sitemapIsRead(!self.stoppedBy))
         } else {
-          sitemapIsRead()
+          sitemapIsRead(true)
         }
         self._checkPageLimit()
       }

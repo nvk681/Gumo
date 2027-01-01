@@ -33,6 +33,33 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Check the types
+        run: npm run test:types
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright and Chromium
+        run: npm install --no-save playwright && npx playwright install --with-deps chromium
+
+      # Ubuntu does not let unknown programs use the feature that the Chromium sandbox needs.
+      - name: Allow the sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Test with a real browser
+        run: npm run test:browser
+
   integration:
     runs-on: ubuntu-latest
     steps:

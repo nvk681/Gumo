@@ -74,6 +74,7 @@ function checkUrl (value) {
   if (!url || !['http:', 'https:'].includes(url.protocol)) {
     throw new UsageError(`Invalid url "${value}". It must start with http:// or https://`)
   }
+  url.hash = ''
   return url.href
 }
 
@@ -111,9 +112,17 @@ function parse (argv) {
   if (values.resume !== undefined) crawler.stateFile = values.resume
   const state = crawler.stateFile ? readState(crawler.stateFile) : null
   crawler.url = checkUrl(values.url ?? state?.url ?? crawler.url)
+  if (state && state.url !== crawler.url) {
+    throw new UsageError(`"${crawler.stateFile}" belongs to a crawl of ${state.url}, not ${crawler.url}. Leave out --url to go on with it, or use another file`)
+  }
   const depth = values.depth ?? state?.depth ?? crawler.depth
   if (depth !== undefined) crawler.depth = checkDepth(depth)
   return { config: { ...config, crawler } }
+}
+
+// A database can also be turned off by the config.json in the working folder, so this asks the instance.
+function isOn (gumo, database) {
+  return gumo._config?.[database === 'neo4j' ? 'useNeo4j' : 'useElastic'] ?? true
 }
 
 // Returns the process exit code: 0 success, 1 crawl failed, 2 wrong usage.
@@ -138,9 +147,16 @@ async function main (argv, { stdout = process.stdout, stderr = process.stderr, l
       controller.abort()
     }
     process.once('SIGINT', interrupt)
-    const { pages, blockedByRobots, stored, errors, ...rest } = await gumo.insert({ signal: controller.signal })
-      .finally(() => process.removeListener('SIGINT', interrupt))
-    stdout.write(`Crawled ${pages} pages. Stored ${stored.elasticsearch} in Elasticsearch and ${stored.neo4j} in Neo4j.\n`)
+    let summary
+    try {
+      summary = await gumo.insert({ signal: controller.signal })
+    } finally {
+      process.removeListener('SIGINT', interrupt)
+    }
+    const { pages, blockedByRobots, stored, errors, ...rest } = summary
+    const places = [['elasticsearch', 'Elasticsearch'], ['neo4j', 'Neo4j']].filter(([key]) => isOn(gumo, key))
+      .map(([key, name]) => `${stored[key]} in ${name}`)
+    stdout.write(`Crawled ${pages} pages.${places.length > 0 ? ` Stored ${places.join(' and ')}.` : ''}\n`)
     if (blockedByRobots > 0) stdout.write(`Skipped ${blockedByRobots} pages because of robots.txt.\n`)
     if (rest.unchanged > 0) stdout.write(`${rest.unchanged} pages had not changed.\n`)
     if (rest.duplicates > 0) stdout.write(`${rest.duplicates} pages were copies of others.\n`)

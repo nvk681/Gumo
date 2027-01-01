@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { execFile } = require('node:child_process')
+const { execFile, spawn } = require('node:child_process')
 const { promisify } = require('node:util')
 const { main } = require('../libs/cli.js')
 const { page, startSite } = require('./helpers/site.js')
@@ -121,4 +121,93 @@ test('exits with 1 when a store failed, but not for a broken link', async () => 
   assert.equal(badStore.code, 1)
   const nothing = await run(['--url', 'https://a.test'], async () => ({ pages: 0, stored: { elasticsearch: 0, neo4j: 0 }, errors: [] }))
   assert.equal(nothing.code, 1)
+})
+
+// Runs the real command with fake stores in a folder of its own. Resolves to { code, out, err }.
+function command (t, args, { onStart = () => {}, files = {} } = {}) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'gumo-cli-'))
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }))
+  for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(cwd, name), content)
+  const child = spawn(process.execPath, ['-r', path.join(__dirname, 'helpers', 'preload-fakes.js'), path.join(__dirname, '..', 'bin', 'gumo.js'), ...args], { cwd })
+  const result = { out: '', err: '', cwd }
+  child.stdout.on('data', (text) => { result.out += text })
+  child.stderr.on('data', (text) => { result.err += text })
+  onStart(child)
+  return new Promise((resolve) => child.on('close', (code, signal) => resolve({ ...result, code, signal })))
+}
+
+const stateOf = (url, ...events) => [{ gumo: 1, url, depth: 2 }, ...events].map((event) => JSON.stringify(event)).join('\n')
+
+test('--resume goes on with the URL and depth of the file', async (t) => {
+  const file = configFile(t, stateOf('https://a.test/'))
+  assert.deepEqual((await run(['--resume', file])).configs[0].crawler, { stateFile: file, url: 'https://a.test/', depth: 2 })
+  assert.deepEqual((await run(['-r', file, '-u', 'https://a.test#top', '-d', '5'])).configs[0].crawler, { stateFile: file, url: 'https://a.test/', depth: 5 })
+  const newFile = `${file}.new`
+  assert.deepEqual((await run(['-r', newFile, '-u', 'https://a.test'])).configs[0].crawler, { stateFile: newFile, url: 'https://a.test/' })
+})
+
+test('--resume with a file that cannot be used gives a clear message and exit code 2', async (t) => {
+  const cases = [
+    [['-r', configFile(t, stateOf('https://a.test/')), '-u', 'https://b.test'], /belongs to a crawl of https:\/\/a\.test\/, not https:\/\/b\.test\/\. Leave out --url/],
+    [['-r', configFile(t, stateOf('https://a.test/', { finished: true }))], /is finished\. Delete the file/],
+    [['-r', configFile(t, 'my notes')], /is not a state file of Gumo/],
+    [['-r', os.tmpdir()], /Cannot continue/],
+    [['-r', path.join(os.tmpdir(), 'gumo-no-such.state')], /Missing --url/]
+  ]
+  for (const [argv, message] of cases) {
+    const result = await run(argv)
+    assert.deepEqual([result.code, result.inserts], [2, 0], argv.join(' '))
+    assert.match(result.err, message)
+  }
+})
+
+test('the summary names only the databases that are on', { timeout: 15000 }, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const crawler = { url: site.url(), saveOutputAsJson: 'Yes' }
+  const cases = [
+    [{ neo4j: false }, 'Crawled 1 pages. Stored 1 in Elasticsearch.\n'],
+    [{ elastic: false }, 'Crawled 1 pages. Stored 1 in Neo4j.\n'],
+    [{ elastic: false, neo4j: false }, 'Crawled 1 pages.\n']
+  ]
+  await Promise.all(cases.map(async ([databases, expected]) => {
+    const { code, out } = await command(t, ['-c', 'gumo.json'], { files: { 'gumo.json': JSON.stringify({ ...databases, crawler }) } })
+    assert.deepEqual([code, out], [0, expected])
+  }))
+  const fromFolder = await command(t, ['-u', site.url()], { files: { 'config.json': '{"neo4j":false}' } })
+  assert.equal(fromFolder.out, 'Crawled 1 pages. Stored 1 in Elasticsearch.\n')
+  const result = await run(['-c', configFile(t, { neo4j: true }), '-u', 'https://a.test'])
+  assert.match(result.err, /"neo4j".*must be an object/)
+})
+
+test('the other numbers and how to go on are printed', async (t) => {
+  const file = configFile(t, stateOf('https://a.test/'))
+  const summary = { pages: 5, blockedByRobots: 1, stored: { elasticsearch: 1, neo4j: 1 }, errors: [], unchanged: 2, duplicates: 3, notIndexed: 4, stoppedBy: 'maxPages' }
+  const { out, code } = await run(['-r', file], async () => summary)
+  assert.equal(code, 0)
+  for (const part of ['Skipped 1 pages', '2 pages had not changed', '3 pages were copies', '4 pages asked not', `because of maxPages. To go on: npx gumo --resume ${file}`]) assert.ok(out.includes(part), part)
+})
+
+test('Ctrl+C once stores what was read, and --resume reads the rest', { timeout: 20000, skip: process.platform === 'win32' && 'Windows has no SIGINT for other processes' }, async (t) => {
+  const site = await startSite(t, { '/': page('Home', ['/slow']), '/slow': () => {} })
+  const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gumo-cli-')), 'crawl.state')
+  t.after(() => fs.rmSync(path.dirname(stateFile), { recursive: true, force: true }))
+  const interrupt = async (child) => {
+    while (!site.hit('/slow')) await new Promise((resolve) => setTimeout(resolve, 10))
+    child.kill('SIGINT')
+  }
+  const first = await command(t, ['-u', site.url(), '-r', stateFile], { onStart: interrupt })
+  assert.equal(first.code, 130)
+  assert.match(first.out, /Crawled 1 pages\. Stored 1 in Elasticsearch and 1 in Neo4j\.\nThe crawl ended early because of signal\. To go on/)
+  site.routes['/slow'] = page('Slow')
+  site.hits.length = 0
+  const second = await command(t, ['-r', stateFile])
+  assert.equal(second.code, 0)
+  assert.deepEqual(site.paths(), ['/slow'])
+})
+
+test('the Ctrl+C handler is gone after a crawl, also when insert() throws at once', async () => {
+  const before = process.listenerCount('SIGINT')
+  await run(['-u', 'https://a.test'])
+  await run(['-u', 'https://a.test'], () => { throw new Error('wrong setting') })
+  assert.equal(process.listenerCount('SIGINT'), before)
 })

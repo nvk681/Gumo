@@ -72,6 +72,8 @@ function createFetcher (options) {
     const current = throttle.get(origin) ?? 0
     const next = isBusy ? Math.max(current * 2, MIN_THROTTLE_AFTER_ERROR) : (current + latency) / 2
     throttle.set(origin, Math.min(next, MAX_THROTTLE))
+    // The very next request has to wait already, not only the one after it.
+    if (isBusy) nextRequestAt.set(origin, Math.max(nextRequestAt.get(origin) ?? 0, Date.now() + throttle.get(origin)))
   }
 
   // Waits until the site allows another request. Requests at the same time each reserve their own moment.
@@ -169,6 +171,13 @@ function createFetcher (options) {
     // extraHeaders are only sent to url itself, not to the target of a redirect.
     fetchPage: (url, referer, extraHeaders = {}) =>
       requestFollowing(url, (target) => ({ ...options.headersFor(target, referer), ...(target === url && extraHeaders) }), { check }),
+    // Something that a page needs in the browser. Its own headers are not passed on after a redirect.
+    fetchResource: async (url, referer, extraHeaders) => {
+      const { response, file } = await requestFollowing(url,
+        (target) => ({ ...(target === url && extraHeaders), ...options.headersFor(target, referer) }), { check, maxBytes: maxPageBytes })
+      if (file.isTooLarge) throw new Error(`File is larger than ${formatBytes(maxPageBytes)} (security.maxPageBytes)`)
+      return { status: response.status, headers: Object.fromEntries(response.headers.entries()), body: file.body }
+    },
     fetchFile: async (url, maxBytes) => {
       const { response, file } = await requestFollowing(url, (target) => options.headersFor(target), { check, maxBytes })
       return { status: response.status, ...file }

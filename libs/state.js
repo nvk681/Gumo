@@ -47,18 +47,23 @@ function openState (file, { url, depth }) {
   const known = new Set()
   const pending = new Map()
   const hosts = []
+  const statuses = []
+  const duplicates = []
   for (const event of events) {
     for (const [url, referer, depth] of event.found ?? []) if (!pending.has(url)) pending.set(url, { url, referer, depth })
     for (const url of event.done ?? []) known.add(url)
+    if (event.status) statuses.push([event.done[0], event.status])
+    if (event.duplicate) duplicates.push(event.duplicate)
     if (event.host) hosts.push(event.host)
   }
   for (const url of known) pending.delete(url)
 
   return {
     // null for a new crawl
-    resume: events.length > 1 ? { pending: [...pending.values()], known: [...known], hosts } : null,
+    resume: events.length > 1 ? { pending: [...pending.values()], known: [...known], hosts, statuses, duplicates } : null,
     found: (links) => { if (links.length > 0) add({ found: links.map(({ url, referer, depth }) => [url, referer, depth]) }) },
-    done: (urls) => add({ done: urls }),
+    // The status belongs to the first address. The others are redirects to it.
+    done: (urls, { status, duplicate } = {}) => add({ done: urls, status, duplicate }),
     host: (host) => add({ host }),
     finish: () => add({ finished: true })
   }

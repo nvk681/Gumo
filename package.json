@@ -13,7 +13,9 @@
         "build": "npm install",
         "start": "npm run dev",
         "dev": "node index.js",
-        "lint": "eslint ."
+        "lint": "eslint .",
+        "test:browser": "node --test \"test/browser/*.test.js\"",
+        "test:types": "tsc --project test/types"
     },
     "repository": {
         "type": "git",
@@ -59,14 +61,25 @@
     },
     "devDependencies": {
         "@eslint/js": "^10.0.1",
-        "eslint": "^10.17.0"
+        "eslint": "^10.17.0",
+        "typescript": "^7.1.2"
     },
     "files": [
         "gumo.js",
+        "gumo.d.ts",
         "bin",
         "crawler",
         "libs",
         "config.json",
         "CHANGELOG.md"
-    ]
+    ],
+    "peerDependencies": {
+        "playwright": "^1.50.0"
+    },
+    "peerDependenciesMeta": {
+        "playwright": {
+            "optional": true
+        }
+    },
+    "types": "gumo.d.ts"
 }

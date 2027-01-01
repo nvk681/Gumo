@@ -24,6 +24,7 @@
     "depth": 3,
     "defaultEncoding": "",
     "saveOutputAsMarkdown": "No",
+    "render": "none",
     "maxPages": 0,
     "maxDuration": 0,
     "sitemap": false,

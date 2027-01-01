@@ -1,11 +1,13 @@
 // Work that needs the whole page as a tree: own fields, main text and Markdown. Only used when one of them is on.
-const { parseDocument } = require('htmlparser2')
+const { Parser } = require('htmlparser2')
+const { DomHandler } = require('domhandler')
 const { compile, selectAll } = require('css-select')
 const { createVisibility, SEPARATE_TEXT } = require('./html.js')
 const { removeInvisible } = require('./text.js')
 const { resolveUrl } = require('./urls.js')
 
 const MAX_DEPTH = 200 // deeper elements are read as plain text, so a hostile page cannot overflow the stack
+const MAX_TREE_DEPTH = 512 // the same limit as in Chrome. Deeper elements become neighbours instead of children
 const isElement = (node) => node.attribs !== undefined
 const isText = (node) => node.type === 'text'
 
@@ -24,6 +26,29 @@ function walk (root, open, close = () => {}) {
       close(child)
     }
   }
+}
+
+class LimitedHandler extends DomHandler {
+  tooDeep = 0
+
+  onopentag (name, attributes) {
+    super.onopentag(name, attributes)
+    if (this.tagStack.length <= MAX_TREE_DEPTH) return
+    this.tagStack.pop()
+    this.tooDeep++
+  }
+
+  // Elements close in the opposite order, so the deepest ones come first.
+  onclosetag () {
+    if (this.tooDeep > 0) this.tooDeep--
+    else super.onclosetag()
+  }
+}
+
+function parseTree (html) {
+  const handler = new LimitedHandler()
+  new Parser(handler).end(html)
+  return handler.root
 }
 
 // Empties the texts that visitors cannot see, in the same way as libs/html.js.
@@ -87,9 +112,34 @@ const NEVER_MAIN = 'nav, aside, footer, form, button, dialog, script, style, nos
   '[role=navigation], [role=banner], [role=contentinfo], [role=search], [role=complementary], [role=dialog]'
 const USUAL_EXTRAS = /(^|[\s_-])(cookies?|consent|breadcrumbs?|sidebar|newsletter|social|share|related|menu|navbar)([\s_-]|$)/i
 
-function remove (node) {
-  const { children } = node.parent
-  children.splice(children.indexOf(node), 1)
+// Removes elements from the tree. Goes through it once, however many there are.
+function removeAll (root, nodes) {
+  if (nodes.size === 0) return
+  walk(root, (node) => {
+    if (nodes.has(node)) return false
+    if (node.children) node.children = node.children.filter((child) => !nodes.has(child))
+  })
+  root.children = root.children.filter((child) => !nodes.has(child))
+}
+
+// Returns a Map of each element to { size, links, linkSize }: the length of its text, and how much of it is links.
+function measure (root) {
+  const sizes = new Map()
+  const open = [{ size: 0, links: 0, linkSize: 0 }]
+  walk(root, (node) => {
+    if (isText(node)) open.at(-1).size += node.data.replace(/\s+/g, ' ').trim().length
+    if (!isElement(node)) return
+    open.push({ size: 0, links: 0, linkSize: 0 })
+    return !NO_TEXT.has(node.name)
+  }, (node) => {
+    if (!isElement(node)) return
+    const own = open.pop()
+    if (node.name === 'a') Object.assign(own, { links: 1, linkSize: own.size })
+    sizes.set(node, own)
+    for (const key of ['size', 'links', 'linkSize']) open.at(-1)[key] += own[key]
+  })
+  sizes.set(root, open[0])
+  return sizes
 }
 
 /*
@@ -101,20 +151,17 @@ function findMain (root) {
   const marked = [selectAll('main, [role=main]', body), selectAll('article', body)]
     .find((found) => found.length === 1 && textOf(found[0]).length > 0)?.[0]
   const main = marked ?? body
-  const whole = textOf(main).length
-  for (const node of selectAll(NEVER_MAIN, main)) remove(node)
+  const whole = measure(main).get(main).size
+  removeAll(main, new Set(selectAll(NEVER_MAIN, main)))
   if (marked) return main
 
-  for (const node of selectAll('header', main)) if (selectAll('article', main).every((article) => !selectAll('header', article).includes(node))) remove(node)
-  for (const node of selectAll('[class], [id]', main)) {
-    const isExtra = USUAL_EXTRAS.test(`${node.attribs.class ?? ''} ${node.attribs.id ?? ''}`)
-    if (isExtra && textOf(node).length < whole * 0.3) remove(node)
-  }
-  for (const node of selectAll('ul, ol, div, section', main)) {
-    const links = selectAll('a', node)
-    const size = textOf(node).length
-    if (links.length >= 3 && size < whole * 0.5 && links.reduce((sum, link) => sum + textOf(link).length, 0) > size * 0.8) remove(node)
-  }
+  // The header of an article belongs to it, the header of the page does not.
+  const inArticles = new Set(selectAll('article header', main))
+  removeAll(main, new Set(selectAll('header', main).filter((node) => !inArticles.has(node))))
+  for (const isExtra of [
+    ({ attribs }, { size }) => size < whole * 0.3 && USUAL_EXTRAS.test(`${attribs.class ?? ''} ${attribs.id ?? ''}`),
+    ({ name }, { size, links, linkSize }) => ['ul', 'ol', 'div', 'section'].includes(name) && links >= 3 && size < whole * 0.5 && linkSize > size * 0.8
+  ]) removeAll(main, new Set([...measure(main)].filter(([node, sizes]) => node !== main && isExtra(node, sizes)).map(([node]) => node)))
   return main
 }
 
@@ -155,7 +202,13 @@ function toMarkdown (root, baseUrl) {
       if (!isElement(node) || NO_TEXT.has(node.name)) return ''
       if (depth > MAX_DEPTH) return escapeText(textOf(node))
       const inner = () => inline(node.children, depth + 1)
-      const around = (mark) => inner().replace(/^(\s*)(.*?)(\s*)$/s, (_match, before, text, after) => text ? `${before}${mark}${text}${mark}${after}` : before + after)
+      const around = (mark) => {
+        const text = inner()
+        const trimmed = text.trim()
+        if (!trimmed) return text
+        const start = text.length - text.trimStart().length
+        return text.slice(0, start) + mark + trimmed + mark + text.slice(start + trimmed.length)
+      }
       switch (node.name) {
         case 'br': return '\n'
         case 'strong': case 'b': return around('**')
@@ -245,7 +298,7 @@ function hasBlocks (node) {
  *   options  { extract: rules, wantsMainText, wantsMarkdown, hiddenText }
  */
 function readContent (html, url, base, { extract = {}, wantsMainText, wantsMarkdown, hiddenText }) {
-  const root = parseDocument(html)
+  const root = parseTree(html)
   const baseUrl = (base && resolveUrl(url, base)) || url
   const result = {}
   if (hiddenText === 'remove') removeHiddenText(root)

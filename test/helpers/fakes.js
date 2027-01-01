@@ -50,7 +50,9 @@ function createFakeElastic () {
           const [operation, document] = Array.isArray(result) ? result : [result]
           store.requests.push({ operation, document, pipeline })
           if (operation.update) {
-            Object.assign(store.docs.get(operation.update._id), document.doc)
+            const stored = store.docs.get(operation.update._id)
+            if (stored) Object.assign(stored, document.doc)
+            else onDrop({ status: 404, error: { reason: 'document missing' }, operation, document })
             continue
           }
           if (operation.delete) {

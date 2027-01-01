@@ -20,9 +20,9 @@ function createParamFilter (patterns) {
     }
   }
   return (url) => {
+    const end = url.indexOf('#')
     const start = url.indexOf('?')
-    if (start === -1) return url
-    const end = url.indexOf('#', start)
+    if (start === -1 || (end !== -1 && end < start)) return url
     const pairs = url.slice(start + 1, end === -1 ? undefined : end).split('&')
     const kept = pairs.filter((pair) => !ignored.test(nameOf(pair)))
     if (kept.length === pairs.length) return url

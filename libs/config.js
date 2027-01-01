@@ -60,6 +60,7 @@ function defaultConfig () {
     depth: 3,
     defaultEncoding: '', // empty means detect it
     saveOutputAsMarkdown: 'No',
+    render: 'none', // 'browser' runs the scripts of pages with Playwright
     maxPages: 0, // 0 means no limit
     maxDuration: 0, // milliseconds, 0 means no limit
     sitemap: false,
@@ -158,14 +159,14 @@ function applyParams (config, params) {
     }
   }
   if (isObject(crawler)) {
-    for (const key of ['url', 'userAgent', 'saveOutputAsHtml', 'saveOutputAsJson', 'saveOutputAsMarkdown', 'stateFile', 'maxRequestsPerSecond', 'maxConcurrentRequests', 'depth', 'defaultEncoding']) {
+    for (const key of ['url', 'userAgent', 'saveOutputAsHtml', 'saveOutputAsJson', 'maxRequestsPerSecond', 'maxConcurrentRequests', 'depth', 'defaultEncoding']) {
       config[key] = crawler[key] || config[key]
     }
     // 0 and false are real choices here
-    for (const key of ['timeout', 'retries', 'respectRobotsTxt', 'maxPages', 'maxDuration', ...SWITCHES]) {
+    for (const key of ['timeout', 'retries', 'respectRobotsTxt', 'maxPages', 'maxDuration', 'saveOutputAsMarkdown', 'render', 'stateFile', 'ignoreParams', ...SWITCHES]) {
       config[key] = crawler[key] ?? config[key]
     }
-    for (const key of ['whiteList', 'blackList', 'ignoreParams']) {
+    for (const key of ['whiteList', 'blackList']) {
       if (Array.isArray(crawler[key])) config[key] = crawler[key]
     }
     config.headers.Cookie = crawler.Cookie || config.headers.Cookie
@@ -243,7 +244,10 @@ function checkConfig (config) {
   for (const key of SWITCHES) {
     if (typeof config[key] !== 'boolean') throw new Error(`crawler.${key} must be true or false, not ${config[key]}`)
   }
-  if (!config.ignoreParams.every((name) => typeof name === 'string' && name !== '')) {
+  if (!['Yes', 'No'].includes(config.saveOutputAsMarkdown)) throw new Error(`crawler.saveOutputAsMarkdown must be "Yes" or "No", not ${config.saveOutputAsMarkdown}`)
+  if (!['none', 'browser'].includes(config.render)) throw new Error(`crawler.render must be none or browser, not ${config.render}`)
+  if (typeof config.stateFile !== 'string') throw new Error(`crawler.stateFile must be the name of a file, not ${config.stateFile}`)
+  if (!Array.isArray(config.ignoreParams) || !config.ignoreParams.every((name) => typeof name === 'string' && name !== '')) {
     throw new Error('crawler.ignoreParams must be a list of names, such as [\'utm_*\', \'fbclid\']')
   }
   if (config.onlyChanged && !config.useElastic) throw new Error('crawler.onlyChanged needs Elasticsearch, where the last version is stored')
