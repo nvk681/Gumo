@@ -1,5 +1,5 @@
 /*
- * crawler.render with a real browser. Needs: npm install --no-save playwright && npx playwright install chromium
+ * crawler.render with a real browser. CONTRIBUTING.md says how to install Playwright for it.
  * GUMO_TEST_CHANNEL=chrome uses the Chrome that is installed instead.
  */
 const test = require('node:test')

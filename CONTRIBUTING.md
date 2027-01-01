@@ -50,9 +50,9 @@ Only crawl sites you own or are allowed to crawl.
 To test `crawler.render` with a real browser:
 
 ```bash
-npm install --no-save playwright
-npx playwright install chromium
-npm run test:browser
+npm install --prefix ../gumo-playwright playwright
+../gumo-playwright/node_modules/.bin/playwright install chromium
+NODE_PATH=../gumo-playwright/node_modules npm run test:browser
 ```
 
 ## Where things are
