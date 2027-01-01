@@ -23,7 +23,7 @@ It was first published on [npm](https://www.npmjs.com/package/gumo) on 21 April 
 | 2.0.1 | 2026-02-18 | Modernization release requiring Node.js `>=24.0.0`, with updated Elasticsearch and Neo4j clients. |
 | 2.0.2 | 2026-11-24 | Corrected the author's surname spelling in package metadata and license. |
 | 3.0.0 | 2026-12-31 | Command line, robots.txt support, gentler defaults, and fixes for the link graph and a cookie leak. |
-| 3.1.0 | 2026-12-31 | Elasticsearch login, custom User-Agent, `Crawl-delay`, other character sets, and no more overwritten files. |
+| 3.1.0 | not published yet | Elasticsearch login, custom User-Agent, `Crawl-delay`, other character sets, and no more overwritten files. |
 
 ## Table of Contents 📖
 
