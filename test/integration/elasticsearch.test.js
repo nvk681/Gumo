@@ -170,6 +170,57 @@ test('semantic search is refused before the crawl when the license does not allo
   assert.equal(await elastic.indices.exists({ index }), false)
 })
 
+test('page data of every kind fits into a new index, and can be searched', limit, async (t) => {
+  const site = await startSite(t, { '/': page('Home', ['/a', '/b', '/c']) })
+  const ld = (value) => `<script type="application/ld+json">${JSON.stringify(value)}</script>`
+  site.routes['/a'] = `<title>2026-01-01</title><link rel="canonical" href="/a"><meta property="og:title" content="2026-01-01">
+    <meta property="article:published_time" content="2026-01-02">${ld({ '@type': 'Article', price: 5, a: { b: [1, 'x'] } })}<h1>2026-01-01</h1><b class="p">5</b>`
+  // The same names with other types must not be refused.
+  site.routes['/b'] = `<title>B</title><meta property="og:title" content="text">${ld([{ '@type': ['Product', 'Thing'], price: { amount: 'much' }, long: 'x'.repeat(90000) }])}<h1>b</h1><b class="p">cheap</b>`
+  site.routes['/c'] = `<title>C</title>${ld({ a: 'not an object' })}${'<h2>x</h2>'.repeat(300)}`
+  const index = newIndex(t)
+  const gumo = new Gumo()
+  gumo.configure({ elastic: { url, index }, neo4j: false, extract: { p: '.p' }, crawler: { url: site.url(), maxRequestsPerSecond: 50, mainText: true } })
+  const summary = await gumo.insert()
+  assert.deepEqual([summary.errors, summary.stored], [[], { elasticsearch: 4, neo4j: 0 }])
+  await elastic.indices.refresh({ index })
+  const find = async (query) => (await elastic.search({ index, query })).hits.hits.map((hit) => new URL(hit._source.link).pathname)
+  assert.deepEqual(await find({ term: { 'jsonLd.@type': 'Product' } }), ['/b'])
+  assert.deepEqual(await find({ range: { publishedAt: { gte: '2026-01-01' } } }), ['/a'])
+  assert.deepEqual(await find({ match: { 'extract.p': 'cheap' } }), ['/b'])
+  assert.deepEqual(await find({ term: { canonical: site.url('/a') } }), ['/a'])
+})
+
+test('onlyChanged, aliases and a resumed crawl work on a real index', limit, async (t) => {
+  const copy = '<title>S</title><link rel="canonical" href="/s">text'
+  const site = await startSite(t, { '/s?a': copy, '/s?b': copy })
+  const cached = (title, links) => (req, res) => {
+    const same = req.headers['if-none-match'] === `"${title}"`
+    res.writeHead(same ? 304 : 200, { 'content-type': 'text/html', etag: `"${title}"` })
+    res.end(same ? undefined : page(title, links))
+  }
+  site.routes['/'] = cached('Home', ['/a', '/s?a', '/s?b'])
+  site.routes['/a'] = cached('Old', [])
+  const index = newIndex(t)
+  const crawl = () => {
+    const gumo = new Gumo()
+    gumo.configure({ elastic: { url, index }, crawler: { url: site.url(), maxRequestsPerSecond: 50, onlyChanged: true, deduplicate: true } })
+    return gumo.insert()
+  }
+  const first = await crawl()
+  assert.deepEqual([first.errors, first.unchanged, first.duplicates], [[], 0, 1])
+  site.routes['/a'] = cached('New', [])
+  const second = await crawl()
+  assert.deepEqual([second.errors, second.unchanged, second.pages], [[], 1, 4])
+  await elastic.indices.refresh({ index })
+  const { hits } = await elastic.search({ index, query: { match_all: {} } })
+  const docs = Object.fromEntries(hits.hits.map(({ _source: doc }) => [new URL(doc.link).pathname, doc]))
+  assert.deepEqual(Object.keys(docs).sort(), ['/', '/a', '/s'])
+  assert.equal(docs['/a'].title, 'New')
+  assert.deepEqual(docs['/s'].aliases.sort(), [site.url('/s?a'), site.url('/s?b')])
+  assert.deepEqual(docs['/'].links, [site.url('/a'), site.url('/s?a'), site.url('/s?b')])
+})
+
 test('deleted pages are removed from both databases', limit, async (t) => {
   const site = await startSite(t, { '/': page('Home', ['/a', '/b', '/c', '/d', '/e']) })
   for (const name of ['a', 'b', 'c', 'd', 'e']) site.routes[`/${name}`] = page(name)

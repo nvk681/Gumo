@@ -6,12 +6,13 @@ test('reads title, meta tags, text, links and base', () => {
   const html = `<html><head><title>My &amp; page</title><base href="/docs/">
     <meta name="Description" content="About"><meta name="keywords" content="a,b"></head>
     <body><h1>Hello</h1>\n\n <p>world &copy;</p><a href="one">1</a><A HREF='two'>2</A><a href=three>3</a></body></html>`
-  assert.deepEqual(parseHtml(html), {
+  const { title, description, keywords, text, links, base } = parseHtml(html)
+  assert.deepEqual({ title, description, keywords, text, links, base }, {
     title: 'My & page',
     description: 'About',
     keywords: 'a,b',
     text: 'Hello world © 123',
-    links: ['one', 'two', 'three'],
+    links: ['one', 'two', 'three'].map((href) => ({ href, nofollow: false })),
     base: '/docs/'
   })
 })

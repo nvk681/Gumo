@@ -16,6 +16,12 @@ const SAVE_PAGE_WITH_PARENT = `${SAVE_PAGE}
   MERGE (a)-[:links_to]->(b)
   MERGE (b)-[:links_from]->(a)`
 
+// The other addresses of pages that are stored once
+const SET_ALIASES = `
+  UNWIND $pages AS page
+  MATCH (p:Page {link: page.link})
+  SET p.aliases = page.aliases`
+
 // Removes pages together with their links.
 const REMOVE_PAGES = `
   MATCH (p:Page) WHERE p.link IN $links
@@ -40,6 +46,7 @@ module.exports = function createGraphStore (config) {
     prepare: () => write(CREATE_CONSTRAINT),
     save: ({ link, hash, parent, parentHash, title }) =>
       write(parent ? SAVE_PAGE_WITH_PARENT : SAVE_PAGE, { link, hash, parent, parentHash, title }),
+    setAliases: (pages) => write(SET_ALIASES, { pages: pages.map(({ link, aliases }) => ({ link, aliases })) }),
     remove: async (pages) => {
       const result = await write(REMOVE_PAGES, { links: pages.map(({ link }) => link) })
       return result.summary.counters.updates().nodesDeleted

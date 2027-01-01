@@ -23,6 +23,23 @@
 
     "depth": 3,
     "defaultEncoding": "",
+    "saveOutputAsMarkdown": "No",
+    "render": "none",
+    "maxPages": 0,
+    "maxDuration": 0,
+    "sitemap": false,
+    "ignoreParams": [
+
+    ],
+    "deduplicate": false,
+    "respectMetaRobots": false,
+    "mainText": false,
+    "onlyChanged": false,
+    "autoThrottle": false,
+    "stateFile": "",
+    "extract": {},
+    "useElastic": true,
+    "useNeo4j": true,
     "elastic": "http://localhost:9200",
     "elasticAuth": {
         "apiKey": "",

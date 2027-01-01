@@ -70,3 +70,20 @@ test('a page title with Cypher or a script in it is stored as plain text', { tim
   assert.equal(hits.hits[0]._source.title, title)
   assert.equal(hits.hits[0]._source.dump, text)
 })
+
+test('with only Neo4j, pages with several addresses are one node with aliases', { timeout: 60000 }, async (t) => {
+  const copy = '<title>A</title><link rel="canonical" href="/a">text'
+  const site = await startSite(t, { '/': page('Home', ['/a?x=1', '/a?x=2']), '/a?x=1': copy, '/a?x=2': copy })
+  const driver = neo4j.driver('neo4j://localhost', neo4j.auth.basic('neo4j', 'gumo123'))
+  const query = async (cypher) => (await driver.executeQuery(cypher, { site: site.url() })).records
+  t.after(async () => {
+    await query('MATCH (p:Page) WHERE p.link STARTS WITH $site DETACH DELETE p')
+    await driver.close()
+  })
+  const gumo = new Gumo()
+  gumo.configure({ elastic: false, crawler: { url: site.url(), maxRequestsPerSecond: 50, deduplicate: true } })
+  assert.deepEqual(await gumo.insert(), { pages: 3, blockedByRobots: 0, stored: { elasticsearch: 0, neo4j: 2 }, errors: [], duplicates: 1 })
+  const nodes = await query('MATCH (p:Page) WHERE p.link STARTS WITH $site RETURN p.link AS link, p.aliases AS aliases ORDER BY link')
+  assert.deepEqual(nodes.map((node) => node.get('link')), [site.url('/'), site.url('/a')])
+  assert.deepEqual(nodes[1].get('aliases').sort(), [site.url('/a?x=1'), site.url('/a?x=2')])
+})

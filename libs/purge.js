@@ -13,7 +13,7 @@ const GONE = [404, 410]
  *   stores    the connected stores, Elasticsearch among them
  * Returns { checked, gone: [urls], removed: { elasticsearch, neo4j } }
  */
-async function purge ({ config, stores, seen, origins, report }) {
+async function purge ({ config, signal, stores, seen, origins, report }) {
   const { purge: mode, purgeLimit } = config.elasticOptions
   const result = { checked: 0, gone: [], removed: Object.fromEntries(stores.map(({ name }) => [name, 0])) }
   const elastic = stores.find(({ storedPages }) => storedPages)
@@ -21,11 +21,12 @@ async function purge ({ config, stores, seen, origins, report }) {
   const stored = []
   for await (const page of elastic.storedPages(origins)) stored.push(page)
 
-  const crawler = new Crawler().configure(config)
+  const crawler = new Crawler().configure({ ...config, signal: undefined })
   const fetcher = crawler.openFetcher(config)
   const gone = []
   try {
     for (const page of stored) {
+      if (signal?.aborted) return result
       let status = seen.get(page.link)
       if (status === undefined && crawler.shouldCrawl(page.link)) {
         result.checked++

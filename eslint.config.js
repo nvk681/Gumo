@@ -23,6 +23,7 @@ module.exports = [
         URL: "readonly",
         fetch: "readonly",
         AbortSignal: "readonly",
+        AbortController: "readonly",
         Response: "readonly",
         structuredClone: "readonly",
       },

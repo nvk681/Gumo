@@ -13,6 +13,7 @@ cd Gumo
 npm ci
 npm run lint
 npm test
+npm run test:types
 ```
 
 `npm test` needs no databases. It crawls a small site on your own machine and uses in-memory stores. A test that tries to reach the internet fails.
@@ -46,17 +47,30 @@ docker compose --profile secure down --volumes
 
 Only crawl sites you own or are allowed to crawl.
 
+To test `crawler.render` with a real browser:
+
+```bash
+npm install --prefix ../gumo-playwright playwright
+../gumo-playwright/node_modules/.bin/playwright install chromium
+NODE_PATH=../gumo-playwright/node_modules npm run test:browser
+```
+
 ## Where things are
 
 | Path | What it does |
 | --- | --- |
-| `gumo.js` | Public API: `configure()` and `insert()` |
+| `gumo.js`, `gumo.d.ts` | Public API: `configure()` and `insert()`, and its TypeScript types |
 | `bin/gumo.js`, `libs/cli.js` | The `gumo` command |
 | `crawler/crawler.js` | Queue, rate limit and link following. Contains third-party code, so keep its license header. |
 | `libs/fetcher.js` | Requests, timeouts, retries, redirects |
-| `libs/robots.js` | robots.txt rules |
+| `libs/robots.js` | robots.txt rules, and robots tags in pages |
+| `libs/sitemap.js` | Reads sitemaps |
+| `libs/state.js` | The file that lets a crawl go on later |
+| `libs/urls.js`, `libs/duplicates.js` | Tracking parameters, and pages with several addresses |
+| `libs/render.js` | Runs the scripts of pages in a browser |
 | `libs/charset.js` | Turns the bytes of a page into text |
-| `libs/html.js` | Reads title, text and links from a page |
+| `libs/html.js` | Reads title, text, links and other data from a page |
+| `libs/content.js` | Own fields, main text and Markdown |
 | `libs/network.js` | Refuses connections to internal addresses |
 | `libs/text.js` | Invisible characters, and messages that are safe to print |
 | `libs/safeHtml.js` | Removes scripts from saved HTML files |

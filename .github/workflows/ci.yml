@@ -33,6 +33,38 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Check the types
+        run: npm run test:types
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright and Chromium
+        # In a folder of its own, because npm 11 does not install an optional peer dependency here.
+        run: |
+          npm install --prefix "$RUNNER_TEMP/playwright" playwright
+          "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" install --with-deps chromium
+
+      # Ubuntu does not let unknown programs use the feature that the Chromium sandbox needs.
+      - name: Allow the sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Test with a real browser
+        run: npm run test:browser
+        env:
+          NODE_PATH: ${{ runner.temp }}/playwright/node_modules
+
   integration:
     runs-on: ubuntu-latest
     steps:

@@ -44,6 +44,7 @@ module.exports = function createElasticStore (config, { retryWait = 5000 } = {})
   const index = config.index
 
   let languageFields = new Set() // languages that have their own field in this index
+  let hasLayout = false
   let knownFields = null // only these fields may be sent, null means all
   let canDetectLanguage = true
   let attachmentPipeline = null
@@ -129,6 +130,7 @@ module.exports = function createElasticStore (config, { retryWait = 5000 } = {})
     const mappings = await readMappings()
     const fieldsOf = ({ _meta, properties }) => _meta?.gumo ? Object.keys(properties?.content?.properties ?? {}) : []
     const [first = [], ...others] = mappings.map(fieldsOf)
+    hasLayout = mappings.length > 0 && mappings.every(({ _meta }) => _meta?.gumo)
     languageFields = new Set(first.filter((language) => others.every((fields) => fields.includes(language))))
     // An index that refuses unknown fields gets only the ones it knows.
     const strict = mappings.find(({ dynamic }) => dynamic === 'strict')
@@ -173,6 +175,8 @@ module.exports = function createElasticStore (config, { retryWait = 5000 } = {})
     if (source.dump && languageFields.has(source.language)) {
       source.content = { [source.language]: source.dump }
     }
+    // An older index would guess a type for these from the first page, and refuse later pages that differ.
+    if (!hasLayout) for (const key of ['openGraph', 'headings', 'jsonLd']) delete source[key]
     if (knownFields) for (const key of Object.keys(source)) if (!knownFields.has(key)) delete source[key]
     if (file && attachmentPipeline) source.data = file.toString('base64')
     return source
@@ -246,6 +250,28 @@ module.exports = function createElasticStore (config, { retryWait = 5000 } = {})
 
   // ---- Pages from earlier crawls ----
 
+  // What is needed to ask a site whether a page changed. null when the page has to be read in full.
+  async function getCached (hash) {
+    try {
+      const { _source: { etag, lastModified, links } } = await client.get({ index, id: hash, _source_includes: ['etag', 'lastModified', 'links'] })
+      return links && (etag || lastModified) ? { etag, lastModified, links: [links].flat() } : null
+    } catch {
+      return null
+    }
+  }
+
+  // Adds other addresses to stored pages: [{ hash, aliases }]
+  async function setAliases (pages) {
+    const errors = []
+    await client.helpers.bulk({
+      datasource: pages,
+      onDocument: ({ hash, aliases }) => [{ update: { _index: index, _id: hash } }, { doc: { aliases } }],
+      onDrop: (dropped) => errors.push(rejection(dropped)),
+      wait: retryWait
+    })
+    if (errors.length > 0) throw errors[0]
+  }
+
   // All stored pages of the given origins, such as https://example.com, as { index, id, link }
   async function * storedPages (origins) {
     const scroll = client.helpers.scrollSearch({
@@ -288,6 +314,8 @@ module.exports = function createElasticStore (config, { retryWait = 5000 } = {})
     prepare,
     save,
     flush,
+    getCached,
+    setAliases,
     storedPages,
     remove,
     close: () => client.close()
