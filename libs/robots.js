@@ -37,9 +37,11 @@ function readDelay (value) {
  * Reads the rules for the given agent, such as "gumo". Returns:
  *   isAllowed(path)  whether a path may be crawled
  *   crawlDelay       milliseconds to wait between requests, 0 when the site does not ask for it
+ *   sitemaps         addresses of the sitemaps it lists
  */
 function parseRobots (text, agent) {
   const groups = new Map() // agent name -> { rules, crawlDelay }
+  const sitemaps = [] // not part of any group
   let currentAgents = []
   let readingAgents = false
 
@@ -57,6 +59,8 @@ function parseRobots (text, agent) {
       readingAgents = false
       const path = encode(value.trim())
       if (path) currentAgents.forEach((name) => groups.get(name).rules.push({ allow: field === 'allow', path }))
+    } else if (field === 'sitemap') {
+      if (value.trim()) sitemaps.push(value.trim())
     } else if (field === 'crawl-delay') {
       readingAgents = false
       const delay = readDelay(value.trim())
@@ -75,7 +79,29 @@ function parseRobots (text, agent) {
     const rule = rules.find((candidate) => matches(candidate.path, path))
     return rule ? rule.allow : true
   }
-  return { isAllowed, crawlDelay }
+  return { isAllowed, crawlDelay, sitemaps }
 }
 
-module.exports = { parseRobots }
+// Directives of a robots tag that have a value after a colon, unlike "googlebot: noindex"
+const WITH_VALUE = ['unavailable_after', 'max-snippet', 'max-image-preview', 'max-video-preview']
+
+/*
+ * Reads the robots tags of a page. https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag
+ *   tags    [{ name, content }] of <meta name="robots"> and <meta name="<agent>">
+ *   header  the X-Robots-Tag header, several of them joined with a comma
+ * Returns { noindex, nofollow }
+ */
+function readRobotsTags (tags, header, agent) {
+  const names = ['robots', agent.toLowerCase()]
+  const directives = tags.filter(({ name }) => names.includes(name.toLowerCase())).flatMap(({ content }) => content.split(','))
+  let isForUs = true
+  for (const part of (header ?? '').split(',')) {
+    const [, name, rest] = /^\s*([\w-]+)\s*:(.*)$/.exec(part) ?? []
+    if (name && !WITH_VALUE.includes(name.toLowerCase())) isForUs = names.includes(name.toLowerCase())
+    if (isForUs) directives.push(name && !WITH_VALUE.includes(name.toLowerCase()) ? rest : part)
+  }
+  const has = (...words) => directives.some((directive) => words.includes(directive.trim().toLowerCase()))
+  return { noindex: has('noindex', 'none'), nofollow: has('nofollow', 'none') }
+}
+
+module.exports = { parseRobots, readRobotsTags }

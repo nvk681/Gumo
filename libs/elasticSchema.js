@@ -27,6 +27,8 @@ function createLayout ({ withIcu, semantic }) {
       }
     }),
     mappings: {
+      // A title such as "2026-01-01" must not turn its field into a date.
+      date_detection: false,
       _meta: { gumo: { layout: LAYOUT } },
       properties: {
         title: text,
@@ -40,6 +42,23 @@ function createLayout ({ withIcu, semantic }) {
         charset: { type: 'keyword' },
         charsetSource: { type: 'keyword' },
         contentType: { type: 'keyword', ignore_above: 256 },
+        status: { type: 'short' },
+        crawledAt: { type: 'date' },
+        publishedAt: { type: 'date' },
+        modifiedAt: { type: 'date' },
+        canonical: exact,
+        aliases: exact,
+        openGraph: {
+          properties: Object.fromEntries(['title', 'type', 'url', 'image', 'description', 'siteName', 'locale'].map((key) => [key, text]))
+        },
+        headings: { properties: { level: { type: 'byte' }, text } },
+        // Every site uses other names, so they are not fields of their own. Searchable as jsonLd.@type
+        jsonLd: { type: 'flattened', ignore_above: MAX_KEYWORD, depth_limit: 20 },
+        mainText: text,
+        // Only kept for crawler.onlyChanged, not for searching
+        etag: { type: 'keyword', index: false, doc_values: false },
+        lastModified: { type: 'keyword', index: false, doc_values: false },
+        links: { type: 'keyword', index: false, doc_values: false },
         hasHiddenText: { type: 'boolean' },
         attachmentError: { type: 'text' },
         ...(semantic && { semantic: { type: 'semantic_text', ...(typeof semantic === 'string' && { inference_id: semantic }) } })

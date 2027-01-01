@@ -49,6 +49,10 @@ function createFakeElastic () {
           const result = onDocument(entry)
           const [operation, document] = Array.isArray(result) ? result : [result]
           store.requests.push({ operation, document, pipeline })
+          if (operation.update) {
+            Object.assign(store.docs.get(operation.update._id), document.doc)
+            continue
+          }
           if (operation.delete) {
             store.docs.delete(operation.delete._id)
             continue
@@ -67,6 +71,11 @@ function createFakeElastic () {
         const hits = [...store.docs].filter(([, doc]) => origins.some((origin) => doc.link.startsWith(origin)))
         yield { body: { hits: { hits: hits.map(([_id, _source]) => ({ _index: _source.index, _id, _source })) } } }
       }
+    }
+
+    async get ({ id }) {
+      if (!store.docs.has(id)) throw new Error('not found')
+      return { _source: store.docs.get(id) }
     }
 
     async close () { store.closed++ }
@@ -97,6 +106,10 @@ function createFakeNeo4j () {
   function runCypher (cypher, params) {
     const query = cypher.replace(/\s+/g, ' ').trim()
     if (query.startsWith('CREATE CONSTRAINT')) return
+    if (query.startsWith('UNWIND $pages AS page')) {
+      for (const { link, aliases } of params.pages) Object.assign(store.nodes.find((node) => node.link === link) ?? {}, { aliases })
+      return
+    }
     if (query === 'MATCH (p:Page) WHERE p.link IN $links DETACH DELETE p') {
       const before = store.nodes.length
       store.nodes = store.nodes.filter((node) => !params.links.includes(node.link))

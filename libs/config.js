@@ -2,6 +2,7 @@ const fs = require('fs')
 const path = require('path')
 
 const { isKnownCharset } = require('./charset.js')
+const { checkRule } = require('./content.js')
 
 const builtInCrawler = path.join(__dirname, '..', 'crawler', 'crawler.js')
 
@@ -22,6 +23,10 @@ function defaultSecurity () {
     maxPageBytes: 16 * 1024 * 1024
   }
 }
+
+// Settings of crawler that are true or false
+const SWITCHES = ['sitemap', 'deduplicate', 'respectMetaRobots', 'mainText', 'onlyChanged', 'autoThrottle']
+const MAX_TIMER = 2 ** 31 - 1 // the longest time a timer of Node.js can wait, about 24 days
 
 const PURGE_MODES = ['off', 'report', 'delete']
 
@@ -54,6 +59,20 @@ function defaultConfig () {
     blackList: [],
     depth: 3,
     defaultEncoding: '', // empty means detect it
+    saveOutputAsMarkdown: 'No',
+    maxPages: 0, // 0 means no limit
+    maxDuration: 0, // milliseconds, 0 means no limit
+    sitemap: false,
+    ignoreParams: [],
+    deduplicate: false,
+    respectMetaRobots: false,
+    mainText: false,
+    onlyChanged: false,
+    autoThrottle: false,
+    stateFile: '',
+    extract: {},
+    useElastic: true,
+    useNeo4j: true,
     elastic: 'http://localhost:9200',
     elasticAuth: { apiKey: '', user: '', password: '' },
     elasticOptions: defaultElasticOptions(),
@@ -69,6 +88,8 @@ function merge (config, source) {
     const value = source[key]
     if (Array.isArray(current)) {
       if (Array.isArray(value)) config[key] = value
+    } else if (key === 'extract') {
+      if (isObject(value)) config.extract = value
     } else if (key === 'headers') {
       if (isObject(value)) config.headers = { ...current, ...value }
     } else if (isObject(current)) {
@@ -94,6 +115,9 @@ function loadConfig () {
   }
   if (!isObject(file)) return config
   merge(config, file)
+  // The same way to turn a database off as in configure()
+  if (file.elastic === false) config.useElastic = false
+  if (file.neo4j === false) config.useNeo4j = false
   const crawler = path.resolve(process.cwd(), config.crawler)
   config.crawler = fs.existsSync(crawler) ? crawler : builtInCrawler
   return config
@@ -111,13 +135,18 @@ function applyParams (config, params) {
   } else if (params.security !== undefined) {
     config.security = params.security
   }
-  const { neo4j, elastic, crawler } = params
+  const { neo4j, elastic, crawler, extract } = params
+  if (extract !== undefined) config.extract = extract
+  if (neo4j === false) config.useNeo4j = false
+  if (elastic === false) config.useElastic = false
   if (isObject(neo4j)) {
+    config.useNeo4j = true
     config.neo4j.url = neo4j.url || config.neo4j.url
     config.neo4j.auth.user = neo4j.user || config.neo4j.auth.user
     config.neo4j.auth.password = neo4j.password || config.neo4j.auth.password
   }
   if (isObject(elastic)) {
+    config.useElastic = true
     config.elastic = elastic.url || config.elastic
     config.index = elastic.index || config.index
     for (const key of ['apiKey', 'user', 'password']) {
@@ -129,14 +158,14 @@ function applyParams (config, params) {
     }
   }
   if (isObject(crawler)) {
-    for (const key of ['url', 'userAgent', 'saveOutputAsHtml', 'saveOutputAsJson', 'maxRequestsPerSecond', 'maxConcurrentRequests', 'depth', 'defaultEncoding']) {
+    for (const key of ['url', 'userAgent', 'saveOutputAsHtml', 'saveOutputAsJson', 'saveOutputAsMarkdown', 'stateFile', 'maxRequestsPerSecond', 'maxConcurrentRequests', 'depth', 'defaultEncoding']) {
       config[key] = crawler[key] || config[key]
     }
     // 0 and false are real choices here
-    for (const key of ['timeout', 'retries', 'respectRobotsTxt']) {
+    for (const key of ['timeout', 'retries', 'respectRobotsTxt', 'maxPages', 'maxDuration', ...SWITCHES]) {
       config[key] = crawler[key] ?? config[key]
     }
-    for (const key of ['whiteList', 'blackList']) {
+    for (const key of ['whiteList', 'blackList', 'ignoreParams']) {
       if (Array.isArray(crawler[key])) config[key] = crawler[key]
     }
     config.headers.Cookie = crawler.Cookie || config.headers.Cookie
@@ -168,6 +197,19 @@ function checkElastic ({ pipeline, semantic, attachments, maxAttachmentBytes, pu
   check(typeof purgeLimit === 'number' && purgeLimit >= 0 && purgeLimit <= 1, `purgeLimit must be a number from 0 to 1, not ${purgeLimit}`)
 }
 
+function checkExtract (extract) {
+  if (!isObject(extract)) throw new Error('extract must be an object, such as { price: \'.price\' }')
+  for (const [name, rule] of Object.entries(extract)) {
+    // Elasticsearch reads a dot as a field inside another one.
+    if (!/^[^\s._][^.]*$/.test(name)) throw new Error(`extract.${name} is not a usable name. It must not contain a dot or start with _`)
+    try {
+      checkRule(rule)
+    } catch (error) {
+      throw new Error(`extract.${name} ${error.message}`, { cause: error })
+    }
+  }
+}
+
 /*
  * Checks the settings before a crawl and throws an Error that says what to change.
  * A rate limit that is not a number would otherwise mean no limit at all.
@@ -192,6 +234,21 @@ function checkConfig (config) {
     }
     config[key] = value
   }
+  for (const key of ['maxPages', 'maxDuration']) {
+    const max = key === 'maxDuration' ? MAX_TIMER : Number.MAX_SAFE_INTEGER
+    if (!Number.isInteger(config[key]) || config[key] < 0 || config[key] > max) {
+      throw new Error(`crawler.${key} must be a whole number from 0 (no limit) to ${max}, not ${config[key]}`)
+    }
+  }
+  for (const key of SWITCHES) {
+    if (typeof config[key] !== 'boolean') throw new Error(`crawler.${key} must be true or false, not ${config[key]}`)
+  }
+  if (!config.ignoreParams.every((name) => typeof name === 'string' && name !== '')) {
+    throw new Error('crawler.ignoreParams must be a list of names, such as [\'utm_*\', \'fbclid\']')
+  }
+  if (config.onlyChanged && !config.useElastic) throw new Error('crawler.onlyChanged needs Elasticsearch, where the last version is stored')
+  if (config.elasticOptions.purge !== 'off' && !config.useElastic) throw new Error('elastic.purge needs Elasticsearch')
+  checkExtract(config.extract)
   if (config.defaultEncoding && !isKnownCharset(config.defaultEncoding)) {
     throw new Error(`crawler.defaultEncoding is not an encoding that browsers know: ${config.defaultEncoding}`)
   }
