@@ -9,6 +9,7 @@
     "scripts": {
         "test": "node --test \"test/*.test.js\"",
         "test:integration": "node --test \"test/integration/*.test.js\"",
+        "test:secure": "node --test \"test/secure/*.test.js\"",
         "build": "npm install",
         "start": "npm run dev",
         "dev": "node index.js",

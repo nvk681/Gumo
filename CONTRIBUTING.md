@@ -28,6 +28,15 @@ npm run dev -- https://example.com
 docker compose down --volumes
 ```
 
+To test logging in to an Elasticsearch server with security turned on:
+
+```bash
+docker compose --profile secure up -d --wait elasticsearch-secure
+docker compose --profile secure cp elasticsearch-secure:/usr/share/elasticsearch/config/certs/http_ca.crt .
+NODE_EXTRA_CA_CERTS=./http_ca.crt npm run test:secure
+docker compose --profile secure down --volumes
+```
+
 Only crawl sites you own or are allowed to crawl.
 
 ## Where things are
