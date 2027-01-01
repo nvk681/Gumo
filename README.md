@@ -23,7 +23,7 @@ It was first published on [npm](https://www.npmjs.com/package/gumo) on 21 April 
 | 2.0.1 | 2026-02-18 | Modernization release requiring Node.js `>=24.0.0`, with updated Elasticsearch and Neo4j clients. |
 | 2.0.2 | 2026-11-24 | Corrected the author's surname spelling in package metadata and license. |
 | 3.0.0 | 2026-12-31 | Command line, robots.txt support, gentler defaults, and fixes for the link graph and a cookie leak. |
-| 3.1.0 | not published yet | Elasticsearch login, custom User-Agent, `Crawl-delay`, other character sets, no more overwritten files, and security settings. |
+| 3.1.0 | not published yet | Elasticsearch login, custom User-Agent, `Crawl-delay`, other character sets, no more overwritten files, search in many languages, and security settings. |
 
 ## Table of Contents 📖
 
@@ -39,6 +39,12 @@ It was first published on [npm](https://www.npmjs.com/package/gumo) on 21 April 
   - [Configuration ⚙️](#configuration-️)
   - [Security 🔒](#security-)
   - [ElasticSearch ⚡](#elasticsearch-)
+    - [Languages](#languages)
+    - [Files](#files)
+    - [Search by meaning](#search-by-meaning)
+    - [Deleted pages](#deleted-pages)
+    - [Encodings](#encodings)
+    - [Logging in](#logging-in)
   - [GraphDB ☋](#graphdb-)
     - [Nodes](#nodes)
     - [Relationships](#relationships)
@@ -51,7 +57,7 @@ It was first published on [npm](https://www.npmjs.com/package/gumo) on 21 April 
 - Follow and store the pages on the hostname you start from. Links to other hosts, including subdomains, are not requested. If the start URL redirects between `example.com` and `www.example.com`, both count as the same site.
 - Refuse to be sent into your [internal network](#security-) by a crawled site, and optionally remove hidden text and scripts.
 - Respect robots.txt including `Crawl-delay`, limit the request rate, and retry temporary failures.
-- Scrape meta-tags and body text from every HTML page, in any character set that browsers support. Other files, such as PDFs, are stored with their URL only.
+- Scrape meta-tags and body text from every HTML page, in any character set that browsers support. Other files, such as PDFs, are stored with their URL only, or [with their text](#files).
 - Store entire sitemap in a GraphDB (currently supports Neo4J).
 - Store page content in ElasticSearch for easy full-text lookup.
 - Use the same page URL hash as the Elasticsearch document ID and the Neo4j page node’s `pid`.
@@ -170,6 +176,12 @@ The behavior of the crawler can be customized by passing a custom configuration 
 | elastic.apiKey                | string        |                  | API key for an ElasticSearch server with security turned on. Wins over user and password   | "" (empty string)       | No login is sent                                                         |
 | elastic.user                  | string        |                  | ElasticSearch username                                                                     | "" (empty string)       | No login is sent                                                         |
 | elastic.password              | string        |                  | ElasticSearch password                                                                     | "" (empty string)       |                                                                          |
+| elastic.pipeline              | string        |                  | Name of your own ingest pipeline, which every page goes through                            | "" (empty string)       | No pipeline is used                                                      |
+| elastic.attachments           | boolean       | true/false       | Read the text of PDF, Word, Excel, PowerPoint and similar files, see [Files](#files)       | false                   | Files are stored with their URL only                                     |
+| elastic.maxAttachmentBytes    | int           | above 0          | Largest file to read. Larger files are reported and stored without text                    | 10485760 (10 MB)        |                                                                          |
+| elastic.semantic              | boolean or string | true/false, or the name of an inference endpoint | Add a field for [search by meaning](#search-by-meaning). Can need a paid license and cost money | false | No such field |
+| elastic.purge                 | string        | "off", "report", "delete" | What to do with stored pages that the site has [deleted](#deleted-pages)          | "off"                   | They stay in the databases                                               |
+| elastic.purgeLimit            | number        | 0 to 1           | Delete nothing when more than this share of the pages of the site would go                 | 0.2 (20%)               |                                                                          |
 | * neo4j.url                     | string        |                  | The URI of a running Neo4J instance (uses the Bolt driver to connect)                      | "neo4j://localhost"     |                                                                          |
 | * neo4j.user                    | string        |                  | Neo4J server username                                                                      | "neo4j"                 |                                                                          |
 | * neo4j.password                | string        |                  | Neo4J server password                                                                      | "gumo123"               |                                                                          |
@@ -213,7 +225,58 @@ This lowers the risk but cannot remove it. Visible text can contain instructions
 
 ## ElasticSearch ⚡
 
-Page content is stored with the URL and a hash. The index is set via the `elastic.index` config (or `config.json`). If the index does not exist, it is created. Gumo uses the official `@elastic/elasticsearch` client; each page is indexed with **id** = hash and **document** = the page object (no separate type field).
+Page content is stored with the URL and a hash. The index is set via the `elastic.index` config (or `config.json`). If the index does not exist, it is created. Gumo uses the official `@elastic/elasticsearch` client; each page is indexed with **id** = hash and **document** = the page object (no separate type field). Pages are sent in batches, so the last ones appear up to a second later.
+
+### Languages
+
+Each page is stored with its `language`, such as `de`. It comes from `<html lang>`, then from the `Content-Language` header, and then from the language model that is part of Elasticsearch (`lang_ident_model_1`). Without that model, the language of such pages stays empty.
+
+In an index that Gumo 3.1 or newer creates, the text is also stored in a field for its language, such as `content.de`, so a search for `haus` finds `Häuser`. The field `dump` contains the text of every page. Search in all of them:
+
+```json
+{
+  "query": {
+    "multi_match": { "query": "haus", "fields": ["title", "dump", "content.*"] }
+  }
+}
+```
+
+Chinese, Japanese, Korean, Thai, Khmer, Lao and Burmese use the [ICU plugin](https://www.elastic.co/docs/reference/elasticsearch/plugins/analysis-icu) when it is installed before the index is created. Without it, the first four use the built-in analyzers.
+
+**Moving from an older index.** Gumo never changes the layout of an existing index, and keeps writing to it without the language fields. To get them without downtime:
+
+1. Crawl into a new index, for example `elastic.index: 'gumo-2'`. Your app keeps using `gumo`.
+2. Check the new index, and back up the old one if you may still need it.
+3. Replace the old index with an [alias](https://www.elastic.co/docs/manage-data/data-store/aliases) of the same name. This happens in one step, and **deletes the old index**:
+
+   ```json
+   POST _aliases
+   { "actions": [
+     { "remove_index": { "index": "gumo" } },
+     { "add": { "index": "gumo-2", "alias": "gumo" } }
+   ] }
+   ```
+
+Your app and Gumo can go on using the name `gumo`. Next time, an alias can move without deleting anything: `remove` it from one index and `add` it to the other.
+
+### Files
+
+`elastic.attachments: true` downloads PDF, Word, Excel, PowerPoint, OpenDocument, RTF and EPUB files and lets Elasticsearch read up to 1,000,000 characters of their text into `dump`. The file itself is not stored. A file that cannot be read, such as an encrypted one, has the reason in `attachmentError`. Gumo creates a pipeline named `gumo-attachments` for this, which needs the right to manage ingest pipelines.
+
+### Search by meaning
+
+`elastic.semantic: true` adds the field `semantic` of the type [`semantic_text`](https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/semantic-text), so a search for "cheap flights" can also find "low-cost airlines". It needs a new index. **It may need a paid Elastic license, and every page is sent to a model, which can cost money.** Gumo tries the model once before the crawl, and stores nothing in Elasticsearch when that fails.
+
+The default model can change between versions of Elasticsearch. To choose one, pass the name of an [inference endpoint](https://www.elastic.co/docs/api/doc/elasticsearch/group/endpoint-inference) instead of `true`.
+
+### Deleted pages
+
+A page that the site deletes stays in your databases, unless you turn on `elastic.purge`. After the crawl, Gumo asks the site for every stored page that it did not come across. A page counts as deleted only when it answers 404 or 410 itself. Errors, timeouts, redirects, robots.txt rules, a smaller depth and `blackList` never delete anything.
+
+- `'report'` lists the pages in the result: `summary.purge.gone`.
+- `'delete'` also removes them from Elasticsearch and Neo4j. Start with `report` to see what would go.
+
+Nothing is deleted when the start page cannot be read, when one of the databases cannot be reached, or when more than 20% of the pages would go. Raise `elastic.purgeLimit` if that many pages really are gone. With a large index and a small crawl, this sends one request for each page that was not crawled.
 
 ### Encodings
 

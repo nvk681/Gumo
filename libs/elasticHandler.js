@@ -9,7 +9,7 @@ const BATCH_WAIT = 1000 // milliseconds until a batch that is not full is sent
 const MAX_BATCHES = 2 // sent at the same time
 const LANGUAGE_MODEL = 'lang_ident_model_1'
 const LANGUAGE_SAMPLE = 2000 // characters
-const MIN_LANGUAGE_TEXT = 20
+const MIN_LANGUAGE_BYTES = 24 // not characters, because 8 Chinese characters say as much as a long English line
 const MIN_PROBABILITY = 0.5
 
 const errorType = (error) => error.meta?.body?.error?.type
@@ -147,7 +147,7 @@ module.exports = function createElasticStore (config, { retryWait = 5000 } = {})
 
   // Fills in the language of pages that do not declare it. Works without the model, then it stays unknown.
   async function detectLanguages (entries) {
-    const unknown = entries.filter(({ document }) => !document.language && document.dump.length >= MIN_LANGUAGE_TEXT)
+    const unknown = entries.filter(({ document }) => !document.language && Buffer.byteLength(document.dump) >= MIN_LANGUAGE_BYTES)
     if (!canDetectLanguage || unknown.length === 0) return
     try {
       const { inference_results: results } = await client.ml.inferTrainedModel({

@@ -192,17 +192,17 @@ test('writing in batches: measured against one request per page', limit, async (
   const pages = Array.from({ length: 3000 }, (_, i) => pageOf(i, { title: `Page ${i}`, dump: `${i} lorem ipsum dolor sit amet `.repeat(100), language: 'en' }))
   const single = newIndex(t)
   await elastic.indices.create({ index: single })
-  let start = performance.now()
+  let start = Date.now()
   // As before: five pages at a time, like the default of five requests at once
   const queue = [...pages]
   await Promise.all(Array.from({ length: 5 }, async () => {
     for (let document = queue.pop(); document; document = queue.pop()) await elastic.index({ index: single, id: document.hash, document })
   }))
-  const before = performance.now() - start
+  const before = Date.now() - start
   const store = await openStore(t, newIndex(t))
-  start = performance.now()
+  start = Date.now()
   assert.deepEqual(await saveAll(store, pages), [])
-  const after = performance.now() - start
+  const after = Date.now() - start
   t.diagnostic(`3000 pages: ${Math.round(before)} ms with one request per page, ${Math.round(after)} ms in batches`)
   assert.ok(after < before)
 })
