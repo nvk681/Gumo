@@ -48,14 +48,20 @@ jobs:
         run: npm ci
 
       - name: Start Elasticsearch and Neo4j
-        run: docker compose up -d --wait --wait-timeout 240
+        run: docker compose --profile icu up -d --wait --wait-timeout 240 elasticsearch elasticsearch-icu neo4j
 
       - name: Test against real databases
         run: npm run test:integration
 
+      - name: Test with the ICU plugin
+        run: node --test test/integration/elasticsearch.test.js
+        env:
+          ELASTIC_URL: http://localhost:9202
+          ELASTIC_ICU: "1"
+
       - name: Show database logs
         if: failure()
-        run: docker compose logs --tail 100
+        run: docker compose --profile icu logs --tail 100
 
   elasticsearch-login:
     runs-on: ubuntu-latest

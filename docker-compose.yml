@@ -31,6 +31,23 @@ services:
       timeout: 5s
       retries: 40
 
+  # With the plugin for Asian languages. Only for ELASTIC_ICU=1, see CONTRIBUTING.md.
+  elasticsearch-icu:
+    image: elasticsearch:9.6.0
+    profiles: [icu]
+    command: ["bash", "-c", "bin/elasticsearch-plugin list | grep -q analysis-icu || bin/elasticsearch-plugin install --batch analysis-icu; exec /usr/local/bin/docker-entrypoint.sh eswrapper"]
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports:
+      - "127.0.0.1:9202:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
   neo4j:
     image: neo4j:5.26-community
     environment:

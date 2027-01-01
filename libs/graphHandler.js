@@ -16,6 +16,11 @@ const SAVE_PAGE_WITH_PARENT = `${SAVE_PAGE}
   MERGE (a)-[:links_to]->(b)
   MERGE (b)-[:links_from]->(a)`
 
+// Removes pages together with their links.
+const REMOVE_PAGES = `
+  MATCH (p:Page) WHERE p.link IN $links
+  DETACH DELETE p`
+
 module.exports = function createGraphStore (config) {
   const { user, password } = config.neo4j.auth
   const driver = neo4j.driver(config.neo4j.url, neo4j.auth.basic(user, password))
@@ -23,7 +28,7 @@ module.exports = function createGraphStore (config) {
   async function write (cypher, params) {
     const session = driver.session()
     try {
-      await session.executeWrite((tx) => tx.run(cypher, params))
+      return await session.executeWrite((tx) => tx.run(cypher, params))
     } finally {
       await session.close()
     }
@@ -35,6 +40,10 @@ module.exports = function createGraphStore (config) {
     prepare: () => write(CREATE_CONSTRAINT),
     save: ({ link, hash, parent, parentHash, title }) =>
       write(parent ? SAVE_PAGE_WITH_PARENT : SAVE_PAGE, { link, hash, parent, parentHash, title }),
+    remove: async (pages) => {
+      const result = await write(REMOVE_PAGES, { links: pages.map(({ link }) => link) })
+      return result.summary.counters.updates().nodesDeleted
+    },
     close: () => driver.close()
   }
 }

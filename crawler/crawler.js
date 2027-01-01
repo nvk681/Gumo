@@ -117,6 +117,7 @@ function Crawler () {
   this.retryDelay = DEFAULT_RETRY_DELAY
   this.respectRobotsTxt = true
   this.defaultEncoding = ''
+  this.files = null
   this.security = defaultSecurity()
 
   // An empty whiteList allows everything. The blackList always wins.
@@ -131,6 +132,10 @@ function Crawler () {
   // Decides whether a link found on a page is requested at all.
   this.shouldFollowLink = function (_url) {
     return true
+  }
+  // While this returns true no new requests are started, for example because the pages cannot be stored fast enough.
+  this.shouldPause = function () {
+    return false
   }
   // Urls that are queued for crawling, for some of them HTTP requests may not yet have been issued
   this._currentUrlsToCrawl = new Set()
@@ -150,6 +155,8 @@ Crawler.prototype.configure = function (options) {
   this.retries = options?.retries ?? this.retries
   this.retryDelay = options?.retryDelay ?? this.retryDelay
   this.respectRobotsTxt = options?.respectRobotsTxt ?? this.respectRobotsTxt
+  this.files = options?.files || this.files
+  this.shouldPause = options?.shouldPause || this.shouldPause
   this.defaultEncoding = options?.defaultEncoding || this.defaultEncoding
   this.security = { ...this.security, ...options?.security }
   this.shouldCrawl = (options && options.shouldCrawl) || this.shouldCrawl
@@ -171,6 +178,7 @@ Crawler.prototype.request = async function ({ url, referer }, callback) {
       statusCode: result.response.status,
       headers: Object.fromEntries(result.response.headers.entries()),
       body: result.body,
+      file: result.file, // { body, isTooLarge } of a file that is not a web page, or null
       request: { uri: { href: result.url } },
       redirects: result.visited
     }
@@ -187,8 +195,26 @@ Crawler.prototype._createExecutor = function () {
   return new Executor({
     maxRatePerSecond: this.maxRequestsPerSecond,
     canProceed: function () {
-      return self._concurrentRequestNumber < self.maxConcurrentRequests
+      return self._concurrentRequestNumber < self.maxConcurrentRequests && !self.shouldPause()
     }
+  })
+}
+
+// Returns a fetcher with the settings of this crawler. The caller has to close it.
+Crawler.prototype.openFetcher = function ({ url, whiteList, blackList }) {
+  this.whiteList = Array.isArray(whiteList) ? whiteList : []
+  this.blackList = Array.isArray(blackList) ? blackList : []
+  this.startUrl = url
+  return createFetcher({
+    userAgent: this.userAgent,
+    headersFor: (url, referer) => this._headersFor(url, referer),
+    timeout: this.timeout,
+    retries: this.retries,
+    retryDelay: this.retryDelay,
+    respectRobotsTxt: this.respectRobotsTxt,
+    files: this.files,
+    startUrl: url,
+    security: this.security
   })
 }
 
@@ -196,8 +222,6 @@ Crawler.prototype.crawl = function (configParm, onSuccess, onFailure, onAllFinis
   this.workExecutor = this._createExecutor()
   this.workExecutor.start()
   let url = configParm.url
-  this.whiteList = Array.isArray(configParm.whiteList) ? configParm.whiteList : []
-  this.blackList = Array.isArray(configParm.blackList) ? configParm.blackList : []
   if (typeof url !== 'string') {
     const options = url
 
@@ -209,17 +233,7 @@ Crawler.prototype.crawl = function (configParm, onSuccess, onFailure, onAllFinis
   this.onSuccess = onSuccess
   this.onFailure = onFailure
   this.onAllFinished = onAllFinished
-  this.startUrl = url
-  this._fetcher = createFetcher({
-    userAgent: this.userAgent,
-    headersFor: (url, referer) => this._headersFor(url, referer),
-    timeout: this.timeout,
-    retries: this.retries,
-    retryDelay: this.retryDelay,
-    respectRobotsTxt: this.respectRobotsTxt,
-    startUrl: this.startUrl,
-    security: this.security
-  })
+  this._fetcher = this.openFetcher({ ...configParm, url })
   this._crawlUrl(url, null, this.depth)
 
   return this

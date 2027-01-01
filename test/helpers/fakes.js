@@ -9,13 +9,15 @@
 const { setTimeout: sleep } = require('node:timers/promises')
 
 function createFakeElastic () {
-  const store = { docs: new Map(), requests: [], indices: new Set(), clients: [], failOn: () => null, createError: null, connectError: null, delay: 0, closed: 0 }
+  const store = { docs: new Map(), requests: [], indices: new Map(), languages: null, clients: [], failOn: () => null, createError: null, connectError: null, delay: 0, closed: 0 }
 
   class Client {
     constructor (options) {
       store.clients.push(options)
       this.indices = {
-        create: async ({ index }) => {
+        exists: async ({ index }) => store.indices.has(index),
+        getMapping: async ({ index }) => ({ [index]: { mappings: store.indices.get(index) } }),
+        create: async ({ index, mappings = {} }) => {
           if (store.createError) throw store.createError
           if (index !== index.toLowerCase()) throw new Error('invalid_index_name_exception')
           if (store.indices.has(index)) {
@@ -23,7 +25,7 @@ function createFakeElastic () {
             error.meta = { statusCode: 400, body: { error: { type: 'resource_already_exists_exception' } } }
             throw error
           }
-          store.indices.add(index)
+          store.indices.set(index, mappings)
           return { acknowledged: true }
         }
       }
@@ -31,14 +33,40 @@ function createFakeElastic () {
 
     async ping () { if (store.connectError) throw store.connectError }
 
-    async index (request) {
-      const { index, id, document } = request
-      store.requests.push(request)
-      await sleep(store.delay)
-      const error = store.failOn(document)
-      if (error) throw error
-      store.docs.set(id, { index, ...document })
-      return { result: 'created' }
+    ingest = { putPipeline: async () => ({ acknowledged: true }), getPipeline: async () => ({}) }
+
+    ml = {
+      inferTrainedModel: async ({ docs }) => {
+        if (!store.languages) throw new Error('no such model')
+        return { inference_results: docs.map(({ text }) => store.languages(text)) }
+      }
+    }
+
+    helpers = {
+      bulk: async ({ datasource, onDocument, onSuccess, onDrop, pipeline }) => {
+        await sleep(store.delay)
+        for (const entry of datasource) {
+          const result = onDocument(entry)
+          const [operation, document] = Array.isArray(result) ? result : [result]
+          store.requests.push({ operation, document, pipeline })
+          if (operation.delete) {
+            store.docs.delete(operation.delete._id)
+            continue
+          }
+          const { _index: index, _id } = operation.index
+          const error = store.failOn(document)
+          if (error) onDrop({ status: 400, error: { reason: error.message }, operation, document })
+          else {
+            store.docs.set(_id, { index, ...structuredClone(document) })
+            onSuccess({ result: { index: { _id } }, document })
+          }
+        }
+      },
+      scrollSearch: async function * ({ query }) {
+        const origins = query.bool.should.map(({ prefix }) => prefix['link.keyword'])
+        const hits = [...store.docs].filter(([, doc]) => origins.some((origin) => doc.link.startsWith(origin)))
+        yield { body: { hits: { hits: hits.map(([_id, _source]) => ({ _index: _source.index, _id, _source })) } } }
+      }
     }
 
     async close () { store.closed++ }
@@ -69,6 +97,12 @@ function createFakeNeo4j () {
   function runCypher (cypher, params) {
     const query = cypher.replace(/\s+/g, ' ').trim()
     if (query.startsWith('CREATE CONSTRAINT')) return
+    if (query === 'MATCH (p:Page) WHERE p.link IN $links DETACH DELETE p') {
+      const before = store.nodes.length
+      store.nodes = store.nodes.filter((node) => !params.links.includes(node.link))
+      store.edges = store.edges.filter((edge) => ![edge.from, edge.to].some((link) => params.links.includes(link)))
+      return before - store.nodes.length
+    }
     const vars = {}
     const clauses = query.split(/ (?=(?:MATCH|MERGE|CREATE|SET|WHERE) )/)
     let matched = true
@@ -107,8 +141,8 @@ function createFakeNeo4j () {
       await sleep(store.delay(cypher, params))
       const error = store.failOn(cypher, params)
       if (error) throw error
-      runCypher(cypher, params)
-      return { records: [] }
+      const nodesDeleted = runCypher(cypher, params) ?? 0
+      return { records: [], summary: { counters: { updates: () => ({ nodesDeleted }) } } }
     }
   }
 

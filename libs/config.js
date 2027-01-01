@@ -23,6 +23,20 @@ function defaultSecurity () {
   }
 }
 
+const PURGE_MODES = ['off', 'report', 'delete']
+
+// Settings of elastic in configure(), except the address, the index and the login.
+function defaultElasticOptions () {
+  return {
+    pipeline: '',
+    semantic: false, // true, or the name of an inference endpoint
+    attachments: false,
+    maxAttachmentBytes: 10 * 1024 * 1024,
+    purge: PURGE_MODES[0],
+    purgeLimit: 0.2
+  }
+}
+
 function defaultConfig () {
   return {
     url: '',
@@ -42,6 +56,7 @@ function defaultConfig () {
     defaultEncoding: '', // empty means detect it
     elastic: 'http://localhost:9200',
     elasticAuth: { apiKey: '', user: '', password: '' },
+    elasticOptions: defaultElasticOptions(),
     neo4j: { url: 'neo4j://localhost', auth: { user: 'neo4j', password: 'gumo123' } },
     index: 'gumo',
     security: defaultSecurity()
@@ -108,6 +123,10 @@ function applyParams (config, params) {
     for (const key of ['apiKey', 'user', 'password']) {
       config.elasticAuth[key] = elastic[key] || config.elasticAuth[key]
     }
+    // false and 0 are real choices here, and checkConfig looks at the rest
+    for (const key of Object.keys(config.elasticOptions)) {
+      config.elasticOptions[key] = elastic[key] ?? config.elasticOptions[key]
+    }
   }
   if (isObject(crawler)) {
     for (const key of ['url', 'userAgent', 'saveOutputAsHtml', 'saveOutputAsJson', 'maxRequestsPerSecond', 'maxConcurrentRequests', 'depth', 'defaultEncoding']) {
@@ -139,6 +158,16 @@ function checkSecurity (security) {
   }
 }
 
+function checkElastic ({ pipeline, semantic, attachments, maxAttachmentBytes, purge, purgeLimit }) {
+  const check = (isValid, text) => { if (!isValid) throw new Error(`elastic.${text}`) }
+  check(typeof pipeline === 'string', `pipeline must be the name of an ingest pipeline, not ${pipeline}`)
+  check(typeof semantic === 'boolean' || (typeof semantic === 'string' && semantic), `semantic must be true, false or the name of an inference endpoint, not ${semantic}`)
+  check(typeof attachments === 'boolean', `attachments must be true or false, not ${attachments}`)
+  check(Number.isSafeInteger(maxAttachmentBytes) && maxAttachmentBytes > 0, `maxAttachmentBytes must be a whole number above 0, not ${maxAttachmentBytes}`)
+  check(PURGE_MODES.includes(purge), `purge must be one of ${PURGE_MODES.join(', ')}, not ${purge}`)
+  check(typeof purgeLimit === 'number' && purgeLimit >= 0 && purgeLimit <= 1, `purgeLimit must be a number from 0 to 1, not ${purgeLimit}`)
+}
+
 /*
  * Checks the settings before a crawl and throws an Error that says what to change.
  * A rate limit that is not a number would otherwise mean no limit at all.
@@ -166,6 +195,7 @@ function checkConfig (config) {
   if (config.defaultEncoding && !isKnownCharset(config.defaultEncoding)) {
     throw new Error(`crawler.defaultEncoding is not an encoding that browsers know: ${config.defaultEncoding}`)
   }
+  checkElastic(config.elasticOptions)
   checkSecurity(config.security)
 }
 

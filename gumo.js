@@ -3,7 +3,9 @@ const path = require('path')
 const { createHash } = require('crypto')
 const sanitize = require('sanitize-filename')
 const { loadConfig, applyParams, checkConfig } = require('./libs/config.js')
-const { parseHtml } = require('./libs/html.js')
+const { mimeType, parseHtml } = require('./libs/html.js')
+const { declaredLanguage } = require('./libs/language.js')
+const { purge } = require('./libs/purge.js')
 const { toSafeHtml } = require('./libs/safeHtml.js')
 const { cleanMessage, removeInvisible } = require('./libs/text.js')
 const createElasticStore = require('./libs/elasticHandler.js')
@@ -16,10 +18,28 @@ function md5 (text) {
 
 const NOT_HTML = { title: '', text: '' }
 
+// Pages that are read but not stored yet may use this much memory. Then the crawl waits for the databases.
+const MAX_WAITING_BYTES = 64 * 1024 * 1024
+const MAX_WAITING_WRITES = 2000
+
+// Files that elastic.attachments can read
+const ATTACHMENT_TYPES = [
+  'application/pdf', 'application/rtf', 'text/rtf', 'application/epub+zip',
+  'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet',
+  'application/vnd.oasis.opendocument.presentation'
+]
+
 // Turns a crawled page into the record that is saved in both stores.
 function readPage (page, security) {
   // null means a file that is not HTML. A custom crawler may not provide page.html at all.
   const html = page.html === null ? NOT_HTML : page.html || parseHtml(page.content, security)
+  const headers = page.response?.headers ?? {}
+  const contentType = mimeType(headers['content-type'])
+  const language = declaredLanguage(html.language, headers['content-language'])
   return {
     title: html.title,
     link: page.url,
@@ -27,6 +47,8 @@ function readPage (page, security) {
     dump: html.text,
     meta: [{ description: html.description, keywords: html.keywords }],
     hash: md5(page.url),
+    ...(contentType && { contentType }),
+    ...(language && { language }),
     ...(page.encoding && { charset: page.encoding.charset, charsetSource: page.encoding.charsetSource }),
     ...(html.hasHiddenText !== undefined && { hasHiddenText: html.hasHiddenText })
   }
@@ -62,6 +84,7 @@ gumo.prototype.configure = function (params) {
 /*
  * Crawls the site. Resolves when everything is written, with a summary:
  *   { pages, blockedByRobots, stored: { elasticsearch, neo4j }, errors: [{ stage, url, message }] }
+ * and, when elastic.purge is on, purge: { checked, gone: [urls], removed: { elasticsearch, neo4j } }.
  * Problems during the crawl end up in errors. They do not reject the promise.
  */
 gumo.prototype.insert = function () {
@@ -75,6 +98,9 @@ gumo.prototype.insert = function () {
 }
 
 async function run (config) {
+  if (config.elasticOptions.semantic) {
+    console.error('gumo: elastic.semantic may need a paid Elastic license, and every page is sent to a model that can cost money')
+  }
   const summary = { pages: 0, blockedByRobots: 0, stored: { elasticsearch: 0, neo4j: 0 }, errors: [] }
 
   function report (stage, url, error) {
@@ -107,7 +133,12 @@ async function connect (stores, report) {
       return null
     }
     // Setup can fail while writing still works, for example without permission to create an index.
-    await store.prepare().catch((error) => report(store.name, null, error))
+    try {
+      await store.prepare()
+    } catch (error) {
+      report(store.name, null, error)
+      if (error.isFatal) return null
+    }
     return store
   }))
   return results.filter(Boolean)
@@ -119,9 +150,17 @@ async function crawl (config, stores, summary, report) {
   const hosts = new Set([startHost])
   const isOurHost = (url) => hosts.has(new URL(url).hostname)
   const writes = new Set()
+  let waitingBytes = 0
+  const shouldPause = () => waitingBytes > MAX_WAITING_BYTES || writes.size > MAX_WAITING_WRITES
+  const seen = new Map() // URL -> HTTP status, for elastic.purge
+  const { attachments, maxAttachmentBytes, purge: purgeMode } = config.elasticOptions
 
-  function track (promise, stage, url) {
-    const write = promise.catch((error) => report(stage, url, error)).finally(() => writes.delete(write))
+  function track (promise, stage, url, bytes = 0) {
+    waitingBytes += bytes
+    const write = promise.catch((error) => report(stage, url, error)).finally(() => {
+      writes.delete(write)
+      waitingBytes -= bytes
+    })
     writes.add(write)
   }
 
@@ -137,6 +176,7 @@ async function crawl (config, stores, summary, report) {
   }
 
   function savePage (page) {
+    seen.set(page.url, 200)
     if (page.referer === '') checkStartRedirect(page.url)
     if (!isOurHost(page.url)) return
     const record = readPage(page, config.security)
@@ -152,15 +192,27 @@ async function crawl (config, stores, summary, report) {
     if (config.saveOutputAsJson === 'Yes') {
       track(writeFile('json', record, JSON.stringify(record)), 'file', page.url)
     }
+    const file = page.response?.file
+    if (file?.isTooLarge) {
+      report('crawl', page.url, new Error(`File is larger than ${maxAttachmentBytes} bytes (elastic.maxAttachmentBytes), so it is stored without its text`))
+    }
     const parentHash = record.parent ? md5(record.parent) : null
+    const bytes = record.dump.length + (file?.body.length ?? 0)
     for (const store of stores) {
-      track(store.save({ ...record, parentHash }).then(() => { summary.stored[store.name]++ }), store.name, page.url)
+      const saved = store.save({ ...record, parentHash, ...(file && !file.isTooLarge && { file: file.body }) })
+      track(saved.then(() => { summary.stored[store.name]++ }), store.name, page.url, bytes)
     }
   }
 
   await new Promise((resolve) => {
     new Crawler()
-      .configure({ ...config, shouldCrawlLinksFrom: isOurHost, shouldFollowLink: isOurHost })
+      .configure({
+        ...config,
+        shouldCrawlLinksFrom: isOurHost,
+        shouldFollowLink: isOurHost,
+        shouldPause,
+        files: attachments ? { types: ATTACHMENT_TYPES, maxBytes: maxAttachmentBytes } : null
+      })
       .crawl(
         config,
         (page) => {
@@ -170,7 +222,9 @@ async function crawl (config, stores, summary, report) {
             report('page', page.url, error)
           }
         },
-        ({ url, status, error }) => {
+        ({ url, status, error, response }) => {
+          // After a redirect, the status belongs to another page.
+          if (status && response.redirects?.length === 1) seen.set(url, status)
           if (error?.code === 'ROBOTS_DISALLOWED') {
             summary.blockedByRobots++
           } else {
@@ -180,7 +234,22 @@ async function crawl (config, stores, summary, report) {
         resolve
       )
   })
+  for (const store of stores) store.flush?.()
   await Promise.all(writes)
+
+  if (purgeMode === 'off') return
+  const origins = new Set([...seen].filter(([url, status]) => status === 200 && isOurHost(url)).map(([url]) => new URL(url).origin))
+  const missing = ['elasticsearch', 'neo4j'].filter((name) => !stores.some((store) => store.name === name))
+  if (summary.pages === 0 || missing.length > 0) {
+    const reason = missing.length > 0 ? `${missing.join(' and ')} cannot be used` : 'no page could be read'
+    report('purge', null, new Error(`Deleted pages were not looked for, because ${reason}`))
+    return
+  }
+  try {
+    summary.purge = await purge({ config, stores, seen, origins: [...origins], report })
+  } catch (error) {
+    report('purge', null, error)
+  }
 }
 
 module.exports = gumo

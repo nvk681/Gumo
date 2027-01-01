@@ -29,6 +29,14 @@
         "user": "",
         "password": ""
     },
+    "elasticOptions": {
+        "pipeline": "",
+        "semantic": false,
+        "attachments": false,
+        "maxAttachmentBytes": 10485760,
+        "purge": "off",
+        "purgeLimit": 0.2
+    },
     "neo4j": {
         "url": "neo4j://localhost",
         "auth": {

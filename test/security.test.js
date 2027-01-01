@@ -178,7 +178,8 @@ test('page content is only ever document data in Elasticsearch', limit, async (t
   assert.equal(doc.index, 'pages')
   assert.equal(doc.title, evil)
   assert.match([...elastic.docs.keys()][0], /^[0-9a-f]{32}$/)
-  assert.deepEqual(elastic.requests.map((request) => Object.keys(request).sort()), [['document', 'id', 'index']])
+  assert.deepEqual(elastic.requests.map((request) => [request.operation, request.pipeline]),
+    [[{ index: { _index: 'pages', _id: [...elastic.docs.keys()][0] } }, undefined]])
 })
 
 test('page content never becomes part of a Cypher query', limit, async (t) => {

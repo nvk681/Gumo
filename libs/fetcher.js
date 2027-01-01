@@ -1,5 +1,5 @@
 const { setTimeout: sleep } = require('timers/promises')
-const { isHtml } = require('./html.js')
+const { isHtml, mimeType } = require('./html.js')
 const { createSender } = require('./network.js')
 const { parseRobots } = require('./robots.js')
 
@@ -45,6 +45,7 @@ async function readBody (response, limit) {
  *   retries           extra attempts after a temporary failure
  *   retryDelay        wait before the first retry, doubled each time
  *   respectRobotsTxt  when false, robots.txt is never requested
+ *   files             { types, maxBytes } of files that are downloaded although they are no web pages, or null
  *   startUrl          where the crawl starts
  *   security          { privateNetworks, maxPageBytes }
  */
@@ -74,15 +75,19 @@ function createFetcher (options) {
         response = await sender.fetch(url, { redirect: 'manual', headers, signal: AbortSignal.timeout(options.timeout) })
         // Videos and other files are dropped as soon as their headers arrive.
         let body = null
-        if (isRobots || isHtml(response.headers.get('content-type'))) {
+        let file = null
+        const type = response.headers.get('content-type')
+        if (isRobots || isHtml(type)) {
           const result = await readBody(response, isRobots ? MAX_ROBOTS_BYTES : maxPageBytes)
           body = result.body
           tooLarge = result.isTooLarge && !isRobots
+        } else if (response.status === 200 && options.files?.types.includes(mimeType(type))) {
+          file = await readBody(response, options.files.maxBytes)
         } else {
           await response.body?.cancel()
         }
         if (tooLarge) throw new Error(`Page is larger than ${formatBytes(maxPageBytes)} (security.maxPageBytes)`)
-        if (!RETRY_CODES.includes(response.status) || attempt >= options.retries) return { response, body }
+        if (!RETRY_CODES.includes(response.status) || attempt >= options.retries) return { response, body, file }
       } catch (error) {
         if (tooLarge || error.code === 'PRIVATE_NETWORK' || attempt >= options.retries) throw error
       }
@@ -97,10 +102,10 @@ function createFetcher (options) {
     let url = startUrl
     while (visited.length <= MAX_REDIRECTS) {
       const crawlDelay = await check(url)
-      const { response, body } = await request(url, headersFor(url), { isRobots, crawlDelay })
+      const { response, body, file } = await request(url, headersFor(url), { isRobots, crawlDelay })
       visited.push(url)
       const location = response.headers.get('location')
-      if (!REDIRECT_CODES.includes(response.status) || !location) return { response, body, url, visited }
+      if (!REDIRECT_CODES.includes(response.status) || !location) return { response, body, file, url, visited }
       const next = URL.canParse(location, url) ? new URL(location, url) : null
       if (!next || !/^https?:$/.test(next.protocol)) throw new Error(`Invalid redirect to ${location}`)
       next.hash = ''
