@@ -18,7 +18,7 @@
 
 ### Fixed
 
-- Pages with the same title overwrote each other's saved files, and a very long title could not be saved at all ([#5]).
+- Pages with the same title overwrote each other's saved files, and a very long title could not be saved at all ([#5], also fixed by [@alessiocapelli9-max] in [#11]).
 - Pages that are not UTF-8 were stored garbled. The charset now comes from the byte order mark, the `Content-Type` header or the page's `<meta>` tag, like in browsers ([#6], started by [@mydraa] in [#10]).
 - Words in neighbouring elements were joined, so `<li>One</li><li>Two</li>` was stored as `OneTwo` and could not be searched.
 - A start URL such as `https://example.com` was crawled and stored twice, with and without the last `/`. The copy without it stays in your databases until you delete it.
@@ -32,6 +32,8 @@
 [#8]: https://github.com/nvk681/Gumo/issues/8
 [#9]: https://github.com/nvk681/Gumo/issues/9
 [#10]: https://github.com/nvk681/Gumo/pull/10
+[#11]: https://github.com/nvk681/Gumo/pull/11
+[@alessiocapelli9-max]: https://github.com/alessiocapelli9-max
 [@mydraa]: https://github.com/mydraa
 
 ## [3.0.0] - 2026-12-31

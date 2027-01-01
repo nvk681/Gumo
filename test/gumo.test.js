@@ -154,6 +154,28 @@ test('saves HTML and JSON files, creating the folders', limit, async (t) => {
   assert.equal(json, `Home-${record.hash}.json`)
 })
 
+test('pages with the same title or no title get distinct output files', limit, async (t) => {
+  const site = await startSite(t, {
+    '/': page('Home', ['/other-home', '/untitled']),
+    '/other-home': page('Home'),
+    '/untitled': '<body>No title here</body>'
+  })
+  const { Gumo, cwd } = loadGumo(t)
+  await crawlOnce(new Gumo(), site, { saveOutputAsHtml: 'Yes', saveOutputAsJson: 'Yes' })
+
+  const htmlFiles = fs.readdirSync(path.join(cwd, 'output/html')).sort()
+  const jsonFiles = fs.readdirSync(path.join(cwd, 'output/json')).sort()
+  assert.equal(htmlFiles.length, 3)
+  assert.equal(jsonFiles.length, 3)
+  assert.ok(htmlFiles.every((name) => name !== '.html'))
+  assert.ok(jsonFiles.every((name) => name !== '.json'))
+
+  const savedLinks = jsonFiles
+    .map((name) => JSON.parse(fs.readFileSync(path.join(cwd, 'output/json', name), 'utf8')).link)
+    .sort()
+  assert.deepEqual(savedLinks, [site.url('/'), site.url('/other-home'), site.url('/untitled')])
+})
+
 test('a failed file write is reported and does not crash', limit, async (t) => {
   const site = await startSite(t, { '/': page('Home') })
   const { Gumo, elastic } = loadGumo(t, { output: 'a file where the folder should be' })
