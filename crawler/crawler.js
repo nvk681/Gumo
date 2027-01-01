@@ -15,6 +15,7 @@
 const { createFetcher } = require('../libs/fetcher.js')
 const { decodeHtml } = require('../libs/charset.js')
 const { isHtml, parseHtml } = require('../libs/html.js')
+const { defaultSecurity } = require('../libs/config.js')
 const { version } = require('../package.json')
 
 function noop () {}
@@ -115,6 +116,7 @@ function Crawler () {
   this.retries = DEFAULT_RETRIES
   this.retryDelay = DEFAULT_RETRY_DELAY
   this.respectRobotsTxt = true
+  this.security = defaultSecurity()
 
   // An empty whiteList allows everything. The blackList always wins.
   this.shouldCrawl = function (url) {
@@ -147,6 +149,7 @@ Crawler.prototype.configure = function (options) {
   this.retries = options?.retries ?? this.retries
   this.retryDelay = options?.retryDelay ?? this.retryDelay
   this.respectRobotsTxt = options?.respectRobotsTxt ?? this.respectRobotsTxt
+  this.security = { ...this.security, ...options?.security }
   this.shouldCrawl = (options && options.shouldCrawl) || this.shouldCrawl
   this.shouldCrawlLinksFrom = (options && options.shouldCrawlLinksFrom) || this.shouldCrawlLinksFrom
   this.shouldFollowLink = (options && options.shouldFollowLink) || this.shouldFollowLink
@@ -161,7 +164,7 @@ Crawler.prototype.request = async function ({ url, referer }, callback) {
   let error = null
   let response = null
   try {
-    const result = await this._fetch(url, referer)
+    const result = await this._fetcher.fetchPage(url, referer)
     response = {
       statusCode: result.response.status,
       headers: Object.fromEntries(result.response.headers.entries()),
@@ -205,13 +208,15 @@ Crawler.prototype.crawl = function (configParm, onSuccess, onFailure, onAllFinis
   this.onFailure = onFailure
   this.onAllFinished = onAllFinished
   this.startUrl = url
-  this._fetch = createFetcher({
+  this._fetcher = createFetcher({
     userAgent: this.userAgent,
     headersFor: (url, referer) => this._headersFor(url, referer),
     timeout: this.timeout,
     retries: this.retries,
     retryDelay: this.retryDelay,
-    respectRobotsTxt: this.respectRobotsTxt
+    respectRobotsTxt: this.respectRobotsTxt,
+    startUrl: this.startUrl,
+    security: this.security
   })
   this._crawlUrl(url, null, this.depth)
 
@@ -223,6 +228,7 @@ Crawler.prototype._finishedCrawling = function (url) {
   if (this._currentUrlsToCrawl.size === 0) {
     this.onAllFinished && this.onAllFinished([...this.crawledUrls])
     this.workExecutor && this.workExecutor.stop()
+    this._fetcher.close()
   }
 }
 
@@ -303,7 +309,7 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
       const lastUrlInRedirectChain = response.request.uri.href
       const wasReported = self.crawledUrls.has(lastUrlInRedirectChain)
       if (!wasReported && self.shouldCrawl(lastUrlInRedirectChain)) {
-        const html = isTextContent ? parseHtml(body) : null
+        const html = isTextContent ? parseHtml(body, self.security) : null
         self.onSuccess({
           html: html, // the parsed page, so nobody has to parse it again
           url: lastUrlInRedirectChain,

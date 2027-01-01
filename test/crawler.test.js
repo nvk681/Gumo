@@ -180,7 +180,7 @@ test('each request gets its own Referer, and the first has none', async (t) => {
 test('custom headers such as Cookie are only sent to the start host', async (t) => {
   const site = await startSite(t, { '/a': page('A'), '/away': page('Away') })
   site.routes['/'] = page('Home', ['/a', site.otherHostUrl('/away')])
-  await crawl({ url: site.url(), headers: { Cookie: 'session=secret' } })
+  await crawl({ url: site.url(), headers: { Cookie: 'session=secret' }, security: { privateNetworks: 'allow' } })
   assert.equal(site.hit('/').headers.cookie, 'session=secret')
   assert.equal(site.hit('/a').headers.cookie, 'session=secret')
   assert.equal(site.hit('/away').headers.cookie, undefined)
@@ -274,7 +274,7 @@ test('robots.txt: cookies are not sent with the robots.txt request', async (t) =
 test('a redirect to another host does not receive the cookie', async (t) => {
   const site = await startSite(t, { '/away': page('Away') })
   site.routes['/'] = { status: 302, headers: { location: site.otherHostUrl('/away') } }
-  await crawl({ url: site.url(), headers: { Cookie: 'session=secret' } })
+  await crawl({ url: site.url(), headers: { Cookie: 'session=secret' }, security: { privateNetworks: 'allow' } })
   assert.equal(site.hit('/').headers.cookie, 'session=secret')
   assert.equal(site.hit('/away').headers.cookie, undefined)
 })

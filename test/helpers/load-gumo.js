@@ -13,12 +13,11 @@ function fakeModule (name, exports) {
 
 // files: optional { 'config.json': '...' } to create in the working folder first.
 function loadGumo (t, files = {}) {
-  const previousCwd = process.cwd()
   const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gumo-test-')))
   for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(cwd, name), content)
   process.chdir(cwd)
   t.after(() => {
-    process.chdir(previousCwd)
+    process.chdir(root)
     fs.rmSync(cwd, { recursive: true, force: true })
   })
 

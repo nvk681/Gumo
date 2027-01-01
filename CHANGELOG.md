@@ -8,9 +8,14 @@
 - `crawler.userAgent` sets the name sent to sites and matched in robots.txt ([#7]).
 - `Crawl-delay` in robots.txt is respected, up to 30 seconds ([#9]).
 - XHTML pages are read like HTML pages.
+- `security.privateNetworks` decides which internal addresses may be requested: `start-host`, `block` or `allow`.
+- `security.hiddenText` can `remove` or `flag` text that visitors cannot see.
+- `security.savedHtml: 'safe'` removes scripts, frames and forms from saved HTML files.
+- `security.maxPageBytes` changes the 16 MB page limit.
 
 ### Changed
 
+- **Internal addresses are refused, except the host and port you start from.** This also applies to links to another port, such as from `localhost:3000` to `localhost:8080`. Set `security.privateNetworks: 'allow'` to crawl them as before.
 - **Saved files have new names:** `<title>-<hash>.html` and `.json`, where the hash is the page id used in both databases ([#5]).
 - **Links to other sites are no longer requested.** Gumo downloaded those pages and then threw them away. Broken links to other sites are therefore no longer listed in `errors`.
 - `insert()` throws an error for settings that make no sense, such as `maxRequestsPerSecond: -1`, which used to turn the rate limit off.
@@ -18,6 +23,9 @@
 
 ### Fixed
 
+- **Security:** a crawled site could redirect Gumo to servers on your computer or internal network.
+- **Security:** text from a site could send control codes to the terminal through error messages.
+- On Windows, some titles such as ` aux.txt` gave file names that cannot be used.
 - Pages with the same title overwrote each other's saved files, and a very long title could not be saved at all ([#5], also fixed by [@alessiocapelli9-max] in [#11]).
 - Pages that are not UTF-8 were stored garbled. The charset now comes from the byte order mark, the `Content-Type` header or the page's `<meta>` tag, like in browsers ([#6], started by [@mydraa] in [#10]).
 - Words in neighbouring elements were joined, so `<li>One</li><li>Two</li>` was stored as `OneTwo` and could not be searched.

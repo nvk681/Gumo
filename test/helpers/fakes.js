@@ -9,7 +9,7 @@
 const { setTimeout: sleep } = require('node:timers/promises')
 
 function createFakeElastic () {
-  const store = { docs: new Map(), indices: new Set(), clients: [], failOn: () => null, createError: null, connectError: null, delay: 0, closed: 0 }
+  const store = { docs: new Map(), requests: [], indices: new Set(), clients: [], failOn: () => null, createError: null, connectError: null, delay: 0, closed: 0 }
 
   class Client {
     constructor (options) {
@@ -31,7 +31,9 @@ function createFakeElastic () {
 
     async ping () { if (store.connectError) throw store.connectError }
 
-    async index ({ index, id, document }) {
+    async index (request) {
+      const { index, id, document } = request
+      store.requests.push(request)
       await sleep(store.delay)
       const error = store.failOn(document)
       if (error) throw error
@@ -46,7 +48,7 @@ function createFakeElastic () {
 }
 
 function createFakeNeo4j () {
-  const store = { nodes: [], edges: [], drivers: [], closed: 0, openSessions: 0, delay: () => 0, failOn: () => null, connectError: null }
+  const store = { nodes: [], queries: [], edges: [], drivers: [], closed: 0, openSessions: 0, delay: () => 0, failOn: () => null, connectError: null }
 
   function addNode (props) {
     if (store.nodes.some((node) => node.link === props.link)) {
@@ -101,6 +103,7 @@ function createFakeNeo4j () {
 
   const tx = {
     run: async (cypher, params = {}) => {
+      store.queries.push(cypher)
       await sleep(store.delay(cypher, params))
       const error = store.failOn(cypher, params)
       if (error) throw error

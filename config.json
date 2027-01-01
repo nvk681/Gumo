@@ -35,5 +35,11 @@
             "password": "gumo123"
         }
     },
-    "index": "gumo"
+    "index": "gumo",
+    "security": {
+        "privateNetworks": "start-host",
+        "hiddenText": "keep",
+        "savedHtml": "original",
+        "maxPageBytes": 16777216
+    }
 }

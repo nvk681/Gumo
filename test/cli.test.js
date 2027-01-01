@@ -47,6 +47,20 @@ test('--config is used, and flags override it', async (t) => {
   assert.deepEqual(overridden.configs[0].crawler, { url: 'https://b.test/', depth: 1, Cookie: 'x=1' })
 })
 
+test('the security section of a config file is used, and a mistake in it stops the crawl', { timeout: 15000 }, async (t) => {
+  const site = await startSite(t, { '/': page('Home') })
+  const args = ['-r', path.join(__dirname, 'helpers', 'preload-fakes.js'), path.join(__dirname, '..', 'bin', 'gumo.js')]
+  const crawl = (security) => {
+    const file = configFile(t, { security, crawler: { url: site.url(), retries: 0 } })
+    return promisify(execFile)(process.execPath, [...args, '--config', file], { cwd: os.tmpdir(), timeout: 8000 })
+  }
+  assert.match((await crawl({ privateNetworks: 'start-host' })).stdout, /Crawled 1 pages/)
+  const requests = site.hits.length
+  await assert.rejects(crawl({ privateNetworks: 'block' }), (error) => error.code === 1 && /internal address/.test(error.stderr))
+  await assert.rejects(crawl({ privateNetworks: 'blok' }), (error) => error.code === 1 && /privateNetworks must be one of/.test(error.stderr))
+  assert.equal(site.hits.length, requests)
+})
+
 test('--help and --version print and do not crawl', async () => {
   const help = await run(['--help'])
   assert.equal(help.code, 0)

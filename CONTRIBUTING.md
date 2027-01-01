@@ -15,7 +15,7 @@ npm run lint
 npm test
 ```
 
-`npm test` needs no databases. It crawls a small site on your own machine and uses in-memory stores.
+`npm test` needs no databases. It crawls a small site on your own machine and uses in-memory stores. A test that tries to reach the internet fails.
 
 ## Try it with real databases
 
@@ -50,6 +50,9 @@ Only crawl sites you own or are allowed to crawl.
 | `libs/robots.js` | robots.txt rules |
 | `libs/charset.js` | Turns the bytes of a page into text |
 | `libs/html.js` | Reads title, text and links from a page |
+| `libs/network.js` | Refuses connections to internal addresses |
+| `libs/text.js` | Invisible characters, and messages that are safe to print |
+| `libs/safeHtml.js` | Removes scripts from saved HTML files |
 | `libs/elasticHandler.js`, `libs/graphHandler.js` | Save pages to Elasticsearch and Neo4j |
 | `libs/config.js` | Defaults and `config.json` |
 | `test/helpers/` | Local test site and fake stores |
