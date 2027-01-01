@@ -452,3 +452,36 @@ test('settings that make no sense are refused before anything is requested', (t)
   }
   assert.throws(insert({ timeout: 0 }), /crawler.timeout must be a number above 0/)
 })
+
+test('stores the encoding of a page and where it came from', limit, async (t) => {
+  const { undeclared } = require('./helpers/encodings.json')
+  const [, { text, base64 }] = undeclared['windows-1251']
+  const site = await startSite(t, {
+    '/': page('Home', ['/ru', '/kr', '/f.pdf']),
+    '/ru': { body: Buffer.from(base64, 'base64') },
+    '/kr': { headers: { 'content-type': 'text/html; charset=iso-2022-kr' }, body: 'x' },
+    '/f.pdf': { headers: { 'content-type': 'application/pdf' }, body: '%PDF' }
+  })
+  const { Gumo, elastic } = loadGumo(t)
+  const summary = await crawlOnce(new Gumo(), site)
+  const docs = Object.fromEntries([...elastic.docs.values()].map((doc) => [new URL(doc.link).pathname, doc]))
+  assert.equal(docs['/ru'].dump, text)
+  assert.deepEqual([docs['/ru'].charset, docs['/ru'].charsetSource], ['windows-1251', 'detected'])
+  assert.deepEqual([docs['/'].charset, docs['/'].charsetSource], ['utf-8', 'default'])
+  assert.equal('charset' in docs['/f.pdf'], false)
+  assert.equal(summary.errors.length, 1)
+  assert.match(summary.errors[0].message, /iso-2022-kr is not supported/)
+
+  const { Gumo: Again, elastic: second } = loadGumo(t)
+  await crawlOnce(new Again(), site, { url: site.url('/ru'), defaultEncoding: 'KOI8-R' })
+  assert.deepEqual([...second.docs.values()].map((doc) => [doc.charset, doc.charsetSource]), [['koi8-r', 'default']])
+})
+
+test('an unknown defaultEncoding is refused', (t) => {
+  const { Gumo } = loadGumo(t)
+  for (const defaultEncoding of ['klingon', 'utf-7', 5]) {
+    const gumo = new Gumo()
+    gumo.configure({ crawler: { url: 'https://example.com', defaultEncoding } })
+    assert.throws(() => gumo.insert(), /defaultEncoding is not an encoding/)
+  }
+})

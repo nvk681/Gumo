@@ -27,6 +27,7 @@ function readPage (page, security) {
     dump: html.text,
     meta: [{ description: html.description, keywords: html.keywords }],
     hash: md5(page.url),
+    ...(page.encoding && { charset: page.encoding.charset, charsetSource: page.encoding.charsetSource }),
     ...(html.hasHiddenText !== undefined && { hasHiddenText: html.hasHiddenText })
   }
 }
@@ -140,6 +141,9 @@ async function crawl (config, stores, summary, report) {
     if (!isOurHost(page.url)) return
     const record = readPage(page, config.security)
     summary.pages++
+    if (page.encoding?.refused) {
+      report('crawl', page.url, new Error(`Encoding ${page.encoding.refused} is not supported by browsers or Gumo, so the text may be unreadable`))
+    }
     if (config.saveOutputAsHtml === 'Yes' && page.html !== null) {
       const isSafe = config.security.savedHtml === 'safe'
       const html = isSafe ? toSafeHtml({ ...record, url: page.url, content: page.content }) : page.url + page.content

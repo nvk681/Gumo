@@ -22,6 +22,7 @@
     ],
 
     "depth": 3,
+    "defaultEncoding": "",
     "elastic": "http://localhost:9200",
     "elasticAuth": {
         "apiKey": "",
