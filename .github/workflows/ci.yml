@@ -56,3 +56,32 @@ jobs:
       - name: Show database logs
         if: failure()
         run: docker compose logs --tail 100
+
+  elasticsearch-login:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Start Elasticsearch with security on
+        run: docker compose --profile secure up -d --wait --wait-timeout 240 elasticsearch-secure
+
+      - name: Copy its certificate
+        run: docker compose --profile secure cp elasticsearch-secure:/usr/share/elasticsearch/config/certs/http_ca.crt "$RUNNER_TEMP/http_ca.crt"
+
+      - name: Test logging in
+        run: npm run test:secure
+        env:
+          NODE_EXTRA_CA_CERTS: ${{ runner.temp }}/http_ca.crt
+
+      - name: Show database logs
+        if: failure()
+        run: docker compose --profile secure logs --tail 100

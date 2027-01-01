@@ -1,5 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const { gzipSync } = require('node:zlib')
 const Crawler = require('../crawler/crawler.js')
 const { page, startSite } = require('./helpers/site.js')
 
@@ -23,6 +24,63 @@ test('follows links and reports every page once', async (t) => {
   assert.deepEqual(pages.map((p) => p.url).sort(), [site.url('/'), site.url('/a'), site.url('/b')])
   assert.deepEqual(site.paths().sort(), ['/', '/a', '/b'])
   assert.equal(failures.length, 0)
+})
+
+test('decodes HTML using the Content-Type charset rather than Content-Encoding', async (t) => {
+  const html = page('Caf\u00e9')
+  const latin1 = Buffer.from(html, 'latin1')
+  const site = await startSite(t, {
+    '/': {
+      headers: { 'content-type': 'text/html; charset=ISO-8859-1' },
+      body: latin1
+    }
+  })
+  const { pages, failures } = await crawl({ url: site.url() })
+  assert.equal(failures.length, 0)
+  assert.equal(pages.length, 1)
+  assert.equal(pages[0].body, html)
+  assert.equal(pages[0].html.title, 'Caf\u00e9')
+})
+
+test('honors a quoted, case-insensitive charset even when the response is compressed', async (t) => {
+  const html = page('Caf\u00e9')
+  const site = await startSite(t, {
+    '/': {
+      headers: { 'content-type': 'text/html; Charset="ISO-8859-1"', 'content-encoding': 'gzip' },
+      body: gzipSync(Buffer.from(html, 'latin1'))
+    }
+  })
+  const { pages, failures } = await crawl({ url: site.url() })
+  assert.equal(failures.length, 0)
+  assert.equal(pages[0].body, html)
+  assert.equal(pages[0].html.title, 'Caf\u00e9')
+})
+
+test('decodes an HTML page in Shift_JIS', async (t) => {
+  const title = '\u65e5\u672c\u8a9e'
+  const bytes = Buffer.concat([
+    Buffer.from('<title>'), Buffer.from([0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea]), Buffer.from('</title>')
+  ])
+  const site = await startSite(t, {
+    '/': { headers: { 'content-type': 'text/html; charset=Shift_JIS' }, body: bytes }
+  })
+  const { pages, failures } = await crawl({ url: site.url() })
+  assert.equal(failures.length, 0)
+  assert.equal(pages[0].html.title, title)
+})
+
+test('falls back to UTF-8 for missing or unknown charsets', async (t) => {
+  const html = page('Caf\u00e9')
+  const site = await startSite(t, {
+    '/': { headers: { 'content-type': 'text/html' }, body: Buffer.from(html) },
+    '/unknown': { headers: { 'content-type': 'text/html; charset=not-an-encoding' }, body: Buffer.from(html) }
+  })
+  for (const path of ['/', '/unknown']) {
+    const { pages, failures } = await crawl({ url: site.url(path) })
+    assert.equal(failures.length, 0)
+    assert.equal(pages[0].body, html)
+    assert.equal(pages[0].html.title, 'Caf\u00e9')
+  }
 })
 
 test('stops at the configured depth', async (t) => {
@@ -304,4 +362,55 @@ test('a redirect to something that is not a web page fails with a clear message'
   const site = await startSite(t, { '/': { status: 302, headers: { location: 'mailto:a@example.com' } } })
   const { failures } = await crawl({ url: site.url() })
   assert.match(failures[0].error.message, /Invalid redirect to mailto:/)
+})
+
+test('robots.txt: Crawl-delay spaces out requests, also for retries', { timeout: 5000 }, async (t) => {
+  const site = await startSite(t, {
+    '/robots.txt': robots('User-agent: *\nCrawl-delay: 0.3'),
+    '/': page('Home', ['/a', '/b']),
+    '/a': { status: 503 },
+    '/b': page('B')
+  })
+  await crawl({ url: site.url(), retries: 1, retryDelay: 1 })
+  const times = site.hits.filter((hit) => hit.path !== '/robots.txt').map((hit) => hit.at)
+  assert.equal(times.length, 4)
+  for (let i = 1; i < times.length; i++) {
+    const gap = times[i] - times[i - 1]
+    assert.ok(gap >= 270, `only ${gap} ms between requests ${i} and ${i + 1}`)
+  }
+})
+
+test('robots.txt: Crawl-delay is ignored when robots.txt is turned off', { timeout: 3000 }, async (t) => {
+  const site = await startSite(t, {
+    '/robots.txt': robots('User-agent: *\nCrawl-delay: 20'),
+    '/': page('Home', ['/a']),
+    '/a': page('A')
+  })
+  const { pages } = await crawl({ url: site.url(), respectRobotsTxt: false })
+  assert.equal(pages.length, 2)
+})
+
+test('gives up on a page that never stops sending, without retrying', { timeout: 10000 }, async (t) => {
+  const site = await startSite(t, {
+    '/': (req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      const chunk = Buffer.alloc(1024 * 1024, 'a')
+      const send = () => { while (!res.destroyed && res.write(chunk)); }
+      res.on('drain', send)
+      send()
+    }
+  })
+  const { pages, failures } = await crawl({ url: site.url(), retries: 2, retryDelay: 1 })
+  assert.equal(pages.length, 0)
+  assert.match(failures[0].error.message, /larger than 16 MB/)
+  assert.deepEqual(site.paths(), ['/'])
+})
+
+test('reads XHTML pages and follows their links', async (t) => {
+  const site = await startSite(t, {
+    '/': { headers: { 'content-type': 'application/xhtml+xml' }, body: page('Home', ['/a']) },
+    '/a': page('A')
+  })
+  const { pages } = await crawl({ url: site.url() })
+  assert.deepEqual(pages.map((p) => p.html.title), ['Home', 'A'])
 })

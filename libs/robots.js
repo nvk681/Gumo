@@ -1,6 +1,7 @@
 // A small robots.txt parser following RFC 9309: https://www.rfc-editor.org/rfc/rfc9309
 
 const MAX_LENGTH = 500 * 1024
+const MAX_CRAWL_DELAY = 30000
 
 // Rules may contain raw characters such as "é", while URL paths are always percent-encoded.
 function encode (path) {
@@ -27,9 +28,18 @@ function matches (rule, path) {
   return path.endsWith(last) && path.length - last.length >= position
 }
 
-// Returns a function that tells whether a path may be crawled by the given agent, such as "gumo".
+// Crawl-delay is in seconds and may be a fraction. Returns milliseconds, or 0 when it makes no sense.
+function readDelay (value) {
+  return /^(\d+\.?\d*|\.\d+)$/.test(value) ? Math.min(Number(value) * 1000, MAX_CRAWL_DELAY) : 0
+}
+
+/*
+ * Reads the rules for the given agent, such as "gumo". Returns:
+ *   isAllowed(path)  whether a path may be crawled
+ *   crawlDelay       milliseconds to wait between requests, 0 when the site does not ask for it
+ */
 function parseRobots (text, agent) {
-  const groups = new Map() // agent name -> rules
+  const groups = new Map() // agent name -> { rules, crawlDelay }
   let currentAgents = []
   let readingAgents = false
 
@@ -42,22 +52,30 @@ function parseRobots (text, agent) {
       readingAgents = true
       const name = value.trim().toLowerCase()
       currentAgents.push(name)
-      if (!groups.has(name)) groups.set(name, [])
+      if (!groups.has(name)) groups.set(name, { rules: [], crawlDelay: 0 })
     } else if (field === 'allow' || field === 'disallow') {
       readingAgents = false
       const path = encode(value.trim())
-      if (path) currentAgents.forEach((name) => groups.get(name).push({ allow: field === 'allow', path }))
+      if (path) currentAgents.forEach((name) => groups.get(name).rules.push({ allow: field === 'allow', path }))
+    } else if (field === 'crawl-delay') {
+      readingAgents = false
+      const delay = readDelay(value.trim())
+      for (const name of currentAgents) {
+        const group = groups.get(name)
+        group.crawlDelay = Math.max(group.crawlDelay, delay)
+      }
     }
   }
 
   // The longest rule wins, and Allow wins a tie, so the first match in this order decides.
-  const rules = (groups.get(agent.toLowerCase()) || groups.get('*') || [])
-    .sort((a, b) => b.path.length - a.path.length || b.allow - a.allow)
+  const { rules, crawlDelay } = groups.get(agent.toLowerCase()) || groups.get('*') || { rules: [], crawlDelay: 0 }
+  rules.sort((a, b) => b.path.length - a.path.length || b.allow - a.allow)
 
-  return (path) => {
+  function isAllowed (path) {
     const rule = rules.find((candidate) => matches(candidate.path, path))
     return rule ? rule.allow : true
   }
+  return { isAllowed, crawlDelay }
 }
 
 module.exports = { parseRobots }

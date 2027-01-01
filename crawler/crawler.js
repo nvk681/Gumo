@@ -13,7 +13,8 @@
 
 */
 const { createFetcher } = require('../libs/fetcher.js')
-const { parseHtml } = require('../libs/html.js')
+const { decodeHtml } = require('../libs/charset.js')
+const { isHtml, parseHtml } = require('../libs/html.js')
 const { version } = require('../package.json')
 
 function noop () {}
@@ -124,6 +125,10 @@ function Crawler () {
   this.shouldCrawlLinksFrom = function (_url) {
     return true
   }
+  // Decides whether a link found on a page is requested at all.
+  this.shouldFollowLink = function (_url) {
+    return true
+  }
   // Urls that are queued for crawling, for some of them HTTP requests may not yet have been issued
   this._currentUrlsToCrawl = new Set()
   this._concurrentRequestNumber = 0
@@ -144,6 +149,7 @@ Crawler.prototype.configure = function (options) {
   this.respectRobotsTxt = options?.respectRobotsTxt ?? this.respectRobotsTxt
   this.shouldCrawl = (options && options.shouldCrawl) || this.shouldCrawl
   this.shouldCrawlLinksFrom = (options && options.shouldCrawlLinksFrom) || this.shouldCrawlLinksFrom
+  this.shouldFollowLink = (options && options.shouldFollowLink) || this.shouldFollowLink
   this.onSuccess = noop
   this.onFailure = noop
   this.onAllFinished = noop
@@ -290,7 +296,7 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
       })
     }
     const isTextContent = self._isTextContent(response)
-    const body = isTextContent ? self._getDecodedBody(response) : '<<...binary content (omitted by js-crawler)...>>'
+    const body = isTextContent ? decodeHtml(response.body, response.headers['content-type']) : '<<...binary content (omitted by js-crawler)...>>'
 
     if (!error && (response.statusCode === 200)) {
       // If no redirects, then response.request.uri.href === url, otherwise last url
@@ -329,24 +335,7 @@ Crawler.prototype._crawlUrl = function (url, referer, depth) {
 }
 
 Crawler.prototype._isTextContent = function (response) {
-  return Boolean(response && response.headers && response.headers['content-type'] &&
-        response.headers['content-type'].match(/^text\/html.*$/))
-}
-
-Crawler.prototype._getDecodedBody = function (response) {
-  const defaultEncoding = 'utf8'
-  let encoding = defaultEncoding
-
-  if (response.headers['content-encoding']) {
-    encoding = response.headers['content-encoding']
-  }
-  let decodedBody
-  try {
-    decodedBody = response.body.toString(encoding)
-  } catch {
-    decodedBody = response.body.toString(defaultEncoding)
-  }
-  return decodedBody
+  return Boolean(response && response.headers && isHtml(response.headers['content-type']))
 }
 
 // Returns the absolute http(s) links of a page, without duplicates and without #fragments.
@@ -356,7 +345,7 @@ Crawler.prototype._getAllUrls = function (pageUrl, html) {
   for (const link of html.links) {
     if (this.ignoreRelative && !link.includes('://')) continue
     const url = resolveUrl(baseUrl, link.split('#')[0])
-    if (url && /^https?:/.test(url) && this.shouldCrawl(url)) urls.add(url)
+    if (url && /^https?:/.test(url) && this.shouldCrawl(url) && this.shouldFollowLink(url)) urls.add(url)
   }
   return [...urls]
 }

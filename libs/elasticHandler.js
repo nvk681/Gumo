@@ -4,8 +4,15 @@ function alreadyExists (error) {
   return error.meta?.body?.error?.type === 'resource_already_exists_exception'
 }
 
+// An API key wins over a user name and password. Returns undefined for a server without security.
+function readAuth ({ apiKey, user, password }) {
+  if (apiKey) return { apiKey }
+  if (user) return { username: user, password }
+}
+
 module.exports = function createElasticStore (config) {
-  const client = new Client({ node: config.elastic })
+  const auth = readAuth(config.elasticAuth)
+  const client = new Client({ node: config.elastic, ...(auth && { auth }) })
 
   return {
     name: 'elasticsearch',
@@ -14,7 +21,11 @@ module.exports = function createElasticStore (config) {
         await client.ping()
       } catch (error) {
         // 403 means the server answered but this user may not ping. Writing can still be allowed.
-        if (error.meta?.statusCode !== 403) throw error
+        if (error.meta?.statusCode === 403) return
+        if (error.meta?.statusCode === 401) {
+          error.message = `login ${auth ? 'failed' : 'required'} (HTTP 401). Check elastic.apiKey, or elastic.user and elastic.password`
+        }
+        throw error
       }
     },
     prepare: async () => {

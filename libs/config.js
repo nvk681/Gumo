@@ -11,6 +11,7 @@ function defaultConfig () {
   return {
     url: '',
     crawler: builtInCrawler,
+    userAgent: '', // empty means gumo/<version>
     headers: { Cookie: '' },
     saveOutputAsHtml: 'No',
     saveOutputAsJson: 'No',
@@ -23,6 +24,7 @@ function defaultConfig () {
     blackList: [],
     depth: 3,
     elastic: 'http://localhost:9200',
+    elasticAuth: { apiKey: '', user: '', password: '' },
     neo4j: { url: 'neo4j://localhost', auth: { user: 'neo4j', password: 'gumo123' } },
     index: 'gumo'
   }
@@ -76,9 +78,12 @@ function applyParams (config, params) {
   if (isObject(elastic)) {
     config.elastic = elastic.url || config.elastic
     config.index = elastic.index || config.index
+    for (const key of ['apiKey', 'user', 'password']) {
+      config.elasticAuth[key] = elastic[key] || config.elasticAuth[key]
+    }
   }
   if (isObject(crawler)) {
-    for (const key of ['url', 'saveOutputAsHtml', 'saveOutputAsJson', 'maxRequestsPerSecond', 'maxConcurrentRequests', 'depth']) {
+    for (const key of ['url', 'userAgent', 'saveOutputAsHtml', 'saveOutputAsJson', 'maxRequestsPerSecond', 'maxConcurrentRequests', 'depth']) {
       config[key] = crawler[key] || config[key]
     }
     // 0 and false are real choices here
@@ -92,4 +97,30 @@ function applyParams (config, params) {
   }
 }
 
-module.exports = { loadConfig, applyParams }
+/*
+ * Checks the settings before a crawl and throws an Error that says what to change.
+ * A rate limit that is not a number would otherwise mean no limit at all.
+ */
+function checkConfig (config) {
+  if (typeof config.url !== 'string' || config.url.length === 0) {
+    throw new Error('crawler.url cannot be empty.')
+  }
+  const url = URL.canParse(config.url) ? new URL(config.url) : null
+  if (!url || !/^https?:$/.test(url.protocol)) {
+    throw new Error(`crawler.url is not a valid URL: ${config.url}. It must start with http:// or https://`)
+  }
+  // The same spelling that links get, so https://example.com and https://example.com/ are one page.
+  url.hash = ''
+  config.url = url.href
+
+  for (const key of ['maxRequestsPerSecond', 'maxConcurrentRequests', 'timeout', 'depth', 'retries']) {
+    const value = Number(config[key])
+    const isValid = key === 'retries' ? value >= 0 : value > 0
+    if (!isValid) {
+      throw new Error(`crawler.${key} must be a number ${key === 'retries' ? 'of 0 or more' : 'above 0'}, not ${config[key]}`)
+    }
+    config[key] = value
+  }
+}
+
+module.exports = { loadConfig, applyParams, checkConfig }

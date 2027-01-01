@@ -15,6 +15,22 @@ services:
       timeout: 5s
       retries: 30
 
+  # Security and HTTPS on, as in a normal installation. Only for npm run test:secure, see CONTRIBUTING.md.
+  elasticsearch-secure:
+    image: elasticsearch:9.6.0
+    profiles: [secure]
+    environment:
+      discovery.type: single-node
+      ELASTIC_PASSWORD: gumo-test-only
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports:
+      - "127.0.0.1:9201:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf --cacert config/certs/http_ca.crt -u elastic:gumo-test-only https://localhost:9200/_cluster/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
   neo4j:
     image: neo4j:5.26-community
     environment:

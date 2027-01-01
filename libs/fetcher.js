@@ -1,8 +1,12 @@
 const { setTimeout: sleep } = require('timers/promises')
+const { isHtml } = require('./html.js')
 const { parseRobots } = require('./robots.js')
 
 const MAX_REDIRECTS = 10
 const MAX_RETRY_WAIT = 30000
+const MAX_PAGE_BYTES = 16 * 1024 * 1024
+const MAX_ROBOTS_BYTES = 512 * 1024
+const NO_ROBOTS = { isAllowed: () => true, crawlDelay: 0 }
 const REDIRECT_CODES = [301, 302, 303, 307, 308]
 const RETRY_CODES = [408, 429, 500, 502, 503, 504]
 
@@ -15,8 +19,23 @@ function retryAfter (response) {
 }
 
 /*
+ * Reads at most limit bytes, so one huge or endless response cannot fill the memory.
+ * Returns the body and whether there was more.
+ */
+async function readBody (response, limit) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of response.body ?? []) {
+    chunks.push(chunk)
+    size += chunk.length
+    if (size > limit) break // this also cancels the download
+  }
+  return { body: Buffer.concat(chunks).subarray(0, limit), isTooLarge: size > limit }
+}
+
+/*
  * options:
- *   userAgent         sent with every request, the part before "/" is matched in robots.txt
+ *   userAgent         sent with every request, the part before the first "/" is matched in robots.txt
  *   headersFor(url, referer)  headers for one URL, asked again for every redirect
  *   timeout           milliseconds allowed for one attempt
  *   retries           extra attempts after a temporary failure
@@ -24,34 +43,53 @@ function retryAfter (response) {
  *   respectRobotsTxt  when false, robots.txt is never requested
  */
 function createFetcher (options) {
-  const robots = new Map() // origin -> promise of a function (path) => allowed
+  const robots = new Map() // origin -> promise of what parseRobots returns
+  const nextRequestAt = new Map() // origin -> earliest time of the next request, when it asks for a delay
+
+  // Waits until the site allows another request. Requests at the same time each reserve their own moment.
+  async function waitForTurn (url, crawlDelay) {
+    if (!crawlDelay) return
+    const { origin } = new URL(url)
+    const now = Date.now()
+    const turn = Math.max(now, nextRequestAt.get(origin) ?? 0)
+    nextRequestAt.set(origin, turn + crawlDelay)
+    if (turn > now) await sleep(turn - now)
+  }
 
   // One request with retries. The body is read here so the timeout covers it too.
-  async function request (url, headers, isRobots) {
+  async function request (url, headers, { isRobots, crawlDelay }) {
     for (let attempt = 0; ; attempt++) {
       let response = null
+      let tooLarge = false
+      await waitForTurn(url, crawlDelay)
       try {
         response = await fetch(url, { redirect: 'manual', headers, signal: AbortSignal.timeout(options.timeout) })
         // Videos and other files are dropped as soon as their headers arrive.
-        const shouldRead = isRobots || /^text\//.test(response.headers.get('content-type'))
-        const body = shouldRead ? Buffer.from(await response.arrayBuffer()) : null
-        if (!shouldRead) await response.body?.cancel()
+        let body = null
+        if (isRobots || isHtml(response.headers.get('content-type'))) {
+          const result = await readBody(response, isRobots ? MAX_ROBOTS_BYTES : MAX_PAGE_BYTES)
+          body = result.body
+          tooLarge = result.isTooLarge && !isRobots
+        } else {
+          await response.body?.cancel()
+        }
+        if (tooLarge) throw new Error(`Page is larger than ${MAX_PAGE_BYTES / 1024 / 1024} MB`)
         if (!RETRY_CODES.includes(response.status) || attempt >= options.retries) return { response, body }
       } catch (error) {
-        if (attempt >= options.retries) throw error
+        if (tooLarge || attempt >= options.retries) throw error
       }
       const backoff = options.retryDelay * 2 ** attempt
       await sleep(Math.min(Math.max(backoff, retryAfter(response)), MAX_RETRY_WAIT))
     }
   }
 
-  // Follows redirects one by one. check(url) runs before every request and may throw.
-  async function requestFollowing (startUrl, headersFor, { check = async () => {}, isRobots = false } = {}) {
+  // Follows redirects one by one. check(url) runs before every request and may throw. It returns the crawl delay.
+  async function requestFollowing (startUrl, headersFor, { check = async () => 0, isRobots = false } = {}) {
     const visited = []
     let url = startUrl
     while (visited.length <= MAX_REDIRECTS) {
-      await check(url)
-      const { response, body } = await request(url, headersFor(url), isRobots)
+      const crawlDelay = await check(url)
+      const { response, body } = await request(url, headersFor(url), { isRobots, crawlDelay })
       visited.push(url)
       const location = response.headers.get('location')
       if (!REDIRECT_CODES.includes(response.status) || !location) return { response, body, url, visited }
@@ -69,17 +107,18 @@ function createFetcher (options) {
     const headers = { 'User-Agent': options.userAgent }
     const { response, body } = await requestFollowing(`${origin}/robots.txt`, () => headers, { isRobots: true })
     if (response.status >= 500) throw new Error(`Cannot read robots.txt: HTTP ${response.status}`)
-    if (response.status !== 200) return () => true
-    return parseRobots(body.toString('utf8'), options.userAgent.split('/')[0])
+    if (response.status !== 200) return NO_ROBOTS
+    return parseRobots(body.toString('utf8'), options.userAgent.split('/')[0].trim())
   }
 
   async function checkRobots (url) {
     const { origin, pathname, search } = new URL(url)
     if (!robots.has(origin)) robots.set(origin, loadRobots(origin))
-    const isAllowed = await robots.get(origin)
+    const { isAllowed, crawlDelay } = await robots.get(origin)
     if (!isAllowed(pathname + search)) {
       throw Object.assign(new Error('Blocked by robots.txt'), { code: 'ROBOTS_DISALLOWED' })
     }
+    return crawlDelay
   }
 
   return (url, referer) =>
