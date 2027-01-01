@@ -26,10 +26,13 @@ function readPage (page) {
   }
 }
 
-async function writeFile (type, title, content) {
+async function writeFile (type, record, content) {
   const folder = path.join('output', type)
   await fs.promises.mkdir(folder, { recursive: true })
-  await fs.promises.writeFile(path.join(folder, `${sanitize(title)}.${type}`), content)
+  const base = sanitize(record.title || '').trim()
+  const suffix = record.hash.slice(0, 8)
+  const fileName = base ? `${base}-${suffix}.${type}` : `${suffix}.${type}`
+  await fs.promises.writeFile(path.join(folder, fileName), content)
 }
 
 function gumo () {
@@ -116,10 +119,10 @@ async function crawl (config, stores, summary, report) {
     const record = readPage(page)
     summary.pages++
     if (config.saveOutputAsHtml === 'Yes') {
-      track(writeFile('html', record.title, page.url + page.content), 'file', page.url)
+      track(writeFile('html', record, page.url + page.content), 'file', page.url)
     }
     if (config.saveOutputAsJson === 'Yes') {
-      track(writeFile('json', record.title, JSON.stringify(record)), 'file', page.url)
+      track(writeFile('json', record, JSON.stringify(record)), 'file', page.url)
     }
     const parentHash = record.parent ? md5(record.parent) : null
     for (const store of stores) {

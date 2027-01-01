@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Saved HTML and JSON output files now include the first 8 characters of the page URL hash so pages with the same title do not overwrite each other, and untitled pages are saved as `<hash>.<ext>` instead of `.<ext>`.
+
 ## [3.0.0] - 2026-12-31
 
 ### Breaking
